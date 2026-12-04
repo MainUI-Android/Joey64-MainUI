@@ -1,0 +1,167 @@
+# MainUI-Android: builds Joey64 with the MainUI State API and publishes it for MainUI.
+# Nightly: the maintenance session (00:00 PST) merges upstream; this (02:00 PST) merges again if it
+# hasn't and builds "nightly" (prerelease); when upstream has a new release, it also builds that
+# release with the patch on top as a stable release, which MainUI installs.
+# Signing: organization secrets MAINUI_KEYSTORE (base64), MAINUI_KEYSTORE_PASSWORD,
+# MAINUI_KEY_ALIAS, MAINUI_KEY_PASSWORD. Helpers: .github/mainui/ci.sh.
+name: MainUI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  schedule:
+    - cron: '0 10 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: mainui
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: JoeysRetroHandhelds/Joey64
+  UPSTREAM_BRANCH: main
+  # (Not the testing builds' four-number tags.)
+  STABLE_TAG_REGEX: '^v[0-9]+\.[0-9]+\.[0-9]+$'
+  GH_TOKEN: ${{ github.token }}
+  APK_NAME: joey64-mainui
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      channels: ${{ steps.plan.outputs.channels }}
+      tag: ${{ steps.stable.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Upstream's workflows off
+        run: bash .github/mainui/ci.sh quiet-upstream-ci
+      - name: Merge upstream
+        if: github.event_name == 'schedule'
+        run: bash .github/mainui/ci.sh sync
+      - name: Upstream release to build
+        id: stable
+        if: github.event_name != 'push'
+        run: bash .github/mainui/ci.sh stable-tag
+      - name: Plan
+        id: plan
+        run: |
+          # Nightly: unless this is the schedule and "nightly" is this commit's build already.
+          c=()
+          if [ "${{ github.event_name }}" != schedule ] || [ "$(git ls-remote origin refs/tags/nightly | cut -f1)" != "$(git rev-parse HEAD)" ]; then c+=('"nightly"'); fi
+          if [ -n "${{ steps.stable.outputs.tag }}" ]; then c+=('"stable"'); fi
+          echo "channels=[$(IFS=,; echo "${c[*]}")]" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.channels != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ${{ fromJSON(needs.plan.outputs.channels) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+      - name: Stable source (upstream release + patch)
+        if: matrix.channel == 'stable'
+        run: bash .github/mainui/ci.sh prepare-stable "${{ needs.plan.outputs.tag }}"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: The SDK platform, NDK and CMake upstream builds with
+        run: |
+          sdk=$(grep -oE 'compileSdk *= *[0-9]+' app/build.gradle.kts | grep -oE '[0-9]+$' | head -1)
+          ndk=$(grep -oE 'ndkVersion *= *"[0-9.]+"' app/build.gradle.kts | grep -oE '[0-9][0-9.]+' | head -1)
+          yes | sdkmanager --install "platforms;android-$sdk" "ndk;$ndk" "cmake;3.22.1" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+      # The native parts upstream doesn't commit (the core, librashader, libc++_shared, vosk's library and
+      # the bundled Vulkan drivers) come from upstream's release APK: the release being built, or the latest
+      # for the nightly. vosk's comes from its own script where the tree has one.
+      - name: Native parts from upstream's release
+        run: |
+          tag="${{ matrix.channel == 'stable' && needs.plan.outputs.tag || '' }}"
+          d="$RUNNER_TEMP/upstream"
+          mkdir -p "$d/x"
+          gh release download $tag -R "$UPSTREAM_REPO" -p 'Joey64-*.apk' -D "$d"
+          apk=$(ls "$d"/*.apk | head -1)
+          echo "From $(basename "$apk")"
+          jni=app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$jni"
+          for so in libjoey64_libretro_android.so liblibrashader_capi.so libc++_shared.so libvosk.so; do
+            unzip -j -o -q "$apk" "lib/arm64-v8a/$so" -d "$jni" || echo "::warning::$so isn't in $(basename "$apk")"
+          done
+          unzip -o -q "$apk" 'assets/drivers/*' -d "$d/x"
+          mkdir -p app/src/main/assets
+          cp -r "$d/x/assets/drivers" app/src/main/assets/
+          if [ -f devtools/fetch-vosk.sh ]; then bash devtools/fetch-vosk.sh; fi
+          ls -la "$jni"
+          # The core the tree names (core-version.txt), when the release's isn't it: built from source below.
+          want=$(sed -n 's/^md5: *//p' core-version.txt)
+          have=$(md5sum "$jni/libjoey64_libretro_android.so" | cut -d' ' -f1)
+          if [ -n "$want" ] && [ "$want" != "$have" ]; then
+            echo "Release core $have, the tree names $want"
+            echo "CORE_COMMIT=$(sed -n 's/^commit: *\([0-9a-f]*\).*/\1/p' core-version.txt)" >> "$GITHUB_ENV"
+          fi
+      - name: Core from source (the tree names another core than the release's)
+        if: env.CORE_COMMIT != ''
+        run: |
+          src="$RUNNER_TEMP/core"
+          git init -q "$src"
+          cd "$src"
+          git remote add origin https://github.com/JoeysRetroHandhelds/joey64-core.git
+          if ! git fetch -q --depth 1 origin "$CORE_COMMIT"; then
+            echo "::warning::joey64-core $CORE_COMMIT isn't on GitHub: this build keeps the release's core"
+            exit 0
+          fi
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1 || true
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$ANDROID_NDK_HOME/ndk-build" -C libretro/jni APP_ABI=arm64-v8a GLES3=1 STRINGS="$bin/llvm-strings" -j"$(nproc)"
+          cp libretro/libs/arm64-v8a/libretro.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libjoey64_libretro_android.so"
+          echo "CORE_BUILT=1" >> "$GITHUB_ENV"
+      - name: Version
+        run: bash .github/mainui/ci.sh version "${{ matrix.channel }}" "${{ needs.plan.outputs.tag }}"
+      - name: Build
+        run: |
+          # Upstream's release check (checkBundledFiles: the recorded md5s) holds for a release's own
+          # parts; a nightly can carry parts built here or newer than its release.
+          skip=()
+          if [ "${{ matrix.channel }}" != stable ] || [ -n "${CORE_BUILT:-}" ]; then
+            grep -q checkBundledFiles app/build.gradle.kts && skip=(-x :app:checkBundledFiles)
+          fi
+          ./gradlew --no-daemon --stacktrace "-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" "${skip[@]}" :app:assembleRelease
+      - name: Sign
+        id: sign
+        env:
+          MAINUI_KEYSTORE: ${{ secrets.MAINUI_KEYSTORE }}
+          MAINUI_KEYSTORE_PASSWORD: ${{ secrets.MAINUI_KEYSTORE_PASSWORD }}
+          MAINUI_KEY_ALIAS: ${{ secrets.MAINUI_KEY_ALIAS }}
+          MAINUI_KEY_PASSWORD: ${{ secrets.MAINUI_KEY_PASSWORD }}
+        run: |
+          apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          cp "$apk" "$APK_NAME-unsigned.apk"
+          set +e; bash .github/mainui/ci.sh sign "$apk" "$APK_NAME.apk"; rc=$?; set -e
+          if [ $rc = 0 ]; then echo "signed=true" >> "$GITHUB_OUTPUT"; elif [ $rc != 2 ]; then exit $rc; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_NAME }}-${{ matrix.channel }}
+          path: ${{ env.APK_NAME }}*.apk
+          retention-days: 14
+      - name: Release
+        if: steps.sign.outputs.signed == 'true'
+        run: bash .github/mainui/ci.sh release "${{ matrix.channel }}" "${{ needs.plan.outputs.tag }}" "$APK_NAME.apk"
