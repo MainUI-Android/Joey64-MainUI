@@ -144,7 +144,8 @@ jobs:
           if [ "${{ matrix.channel }}" != stable ] || [ -n "${CORE_BUILT:-}" ]; then
             grep -q checkBundledFiles app/build.gradle.kts && skip=(-x :app:checkBundledFiles)
           fi
-          ./gradlew --no-daemon --stacktrace "-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" "${skip[@]}" :app:assembleRelease
+          # (Upstream commits gradlew without its executable bit.)
+          bash ./gradlew --no-daemon --stacktrace "-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" "${skip[@]}" :app:assembleRelease
       - name: Sign
         id: sign
         env:
