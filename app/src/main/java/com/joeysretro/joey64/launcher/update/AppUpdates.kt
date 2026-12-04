@@ -120,6 +120,8 @@ object AppUpdates {
     }
 
     suspend fun check(context: Context): Check = withContext(Dispatchers.IO) {
+        // MainUI-Android build: MainUI updates it from MainUI-Android's releases, not this.
+        if (context.packageName.endsWith(".mainui")) return@withContext Check.UpToDate
         val testing = testing(context)
         val url = feed(context) + if (testing) "/releases?per_page=20" else "/releases/latest"
         val json = try { get(url) } catch (e: IOException) {

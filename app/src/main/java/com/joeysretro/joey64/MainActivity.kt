@@ -2553,6 +2553,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         if (saveName.isEmpty()) { JLog.i(TAG, "states: off for a ROM without a name (the dev path)"); return }
         val st = GameStates(this, saveName)
         states = st
+        // MainUI State API: MainUI (a frontend) saves, loads and pauses the game directly.
+        io.github.mainui.stateapi.Joey64States.attach(this, st, stateHandler, { quitting || destroyed }, { inNetRoom() },
+            { resumed && !menuOpen && !hotkeyPaused && !quitting })
         val givenTitle = launcherString(EXTRA_TITLE)
         overlay = (overlay ?: GameOverlay(this, pauseActions)).also {
             it.title = givenTitle ?: saveName
@@ -4693,6 +4696,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     }
 
     override fun onDestroy() {
+        io.github.mainui.stateapi.Joey64States.detach(this) // MainUI State API
         // The Hardcore pause-hold thread, if one was made (audit 0.2.10 Low 2: one idle thread per game screen otherwise).
         if (pauseHoldLazy.isInitialized()) pauseHoldThread.shutdownNow()
         if (trialRestarting) { super.onDestroy(); return }
