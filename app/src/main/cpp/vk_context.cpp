@@ -487,6 +487,22 @@ bool VkContext::createSwapchain() {
         extent_.width = (uint32_t)ANativeWindow_getWidth(window_);
         extent_.height = (uint32_t)ANativeWindow_getHeight(window_);
     }
+    // DEV N64_SWAP_SCALE=<percent> (azahar-rf deep dive idea 3, their e27e9d128): a swapchain that share of the
+    // window's size, the window's shape kept; Android's swapchain asks the compositor to scale each buffer to the window
+    // (NATIVE_WINDOW_SCALING_MODE_SCALE_TO_WINDOW), so the clear, the blit and every Look pass write fewer pixels and the
+    // display hardware (or the compositor's GPU pass: check dumpsys SurfaceFlinger) does the last scale. The picture is
+    // then scaled twice and loses its sharp edges; for power and low-end speed A/Bs only.
+    fullExtent_ = extent_;
+    if (const char* env = getenv("N64_SWAP_SCALE")) {
+        const int pct = atoi(env);
+        if (pct >= 25 && pct < 100) {
+            const VkExtent2D full = extent_;
+            extent_.width = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, (full.width * pct + 50) / 100));
+            extent_.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, (full.height * pct + 50) / 100));
+            static bool said = false;
+            if (!said) { said = true; LOGI("vulkan: swapchain at %d%% of the window (%ux%u of %ux%u), scaled by the compositor", pct, extent_.width, extent_.height, full.width, full.height); }
+        }
+    }
 
     VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     for (auto a : {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR})
@@ -1025,8 +1041,12 @@ void VkContext::present(bool newImage) {
 
     imageBarrier(cmd, dst, kColorRange, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                  0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    // DEV N64_CLEAR_BARS=1: with a picture to draw, the whole-image clear is left out; the bars are filled below
+    // (or nothing, when the Picture pass copies the whole window in).
+    static const bool barsOnly = [] { const char* e = getenv("N64_CLEAR_BARS"); return e && e[0] == '1'; }();
+    const bool clearBarsOnly = barsOnly && haveImage_ && imageW_ && imageH_ && !black_ && ensureBarsImage();
     VkClearColorValue black{};
-    vkCmdClearColorImage(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &kColorRange);
+    if (!clearBarsOnly) vkCmdClearColorImage(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &kColorRange);
 
     if (haveImage_ && imageW_ && imageH_ && !black_) {
         VkImage src = image_.create_info.image;
@@ -1053,7 +1073,16 @@ void VkContext::present(bool newImage) {
         // (display_opts.h). Dev switch N64_ASPECT=W:H still wins.
         int32_t winW = (int32_t)dstExtent.width, winH = (int32_t)dstExtent.height;
         int32_t x, y, dstW, dstH;
-        Display::fit(winW, winH, (int)cropW, (int)cropH, x, y, dstW, dstH, shape);
+        if (fullExtent_.width > dstExtent.width && fullExtent_.width && fullExtent_.height) {
+            // N64_SWAP_SCALE: placed as on the whole window (integer scaling's multiple, the held picture's
+            // pictureRect), then scaled down into the smaller swapchain.
+            int32_t fx, fy, fw, fh;
+            Display::fit((int32_t)fullExtent_.width, (int32_t)fullExtent_.height, (int)cropW, (int)cropH, fx, fy, fw, fh, shape);
+            const double sx = (double)winW / fullExtent_.width, sy = (double)winH / fullExtent_.height;
+            x = (int32_t)(fx * sx + 0.5); y = (int32_t)(fy * sy + 0.5);
+            dstW = std::min(winW - x, (int32_t)(fw * sx + 0.5)); dstH = std::min(winH - y, (int32_t)(fh * sy + 0.5));
+        } else
+            Display::fit(winW, winH, (int)cropW, (int)cropH, x, y, dstW, dstH, shape);
         { // what goes off the picture and where it goes, once each time either changes (crop checks)
             static int last[10] = {-1};
             const int now[10] = {(int)imageW_, (int)imageH_, cut0.l, cut0.t, cut0.r, cut0.b, x, y, dstW, dstH};
@@ -1080,6 +1109,7 @@ void VkContext::present(bool newImage) {
         bool look = Display::opts().lookOn(true) && picView && dstW > 0 && dstH > 0 &&
                     look_.prepare((uint32_t)winW, (uint32_t)winH);
         bool sampled = post || look || libra;
+        if (clearBarsOnly && !look) clearBars(cmd, dst, winW, winH, x, y, dstW, dstH);
         // librashader's descriptors say SHADER_READ_ONLY_OPTIMAL, so it gets that even from a GENERAL image.
         VkImageLayout blitLayout = libra ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                                  : layout == VK_IMAGE_LAYOUT_GENERAL && !crop ? VK_IMAGE_LAYOUT_GENERAL
@@ -1298,12 +1328,42 @@ void VkContext::present(bool newImage) {
     {
         hitch::Span span(hitch::PRESENT);
         const int64_t p0 = monoNs();
+        // Dev N64_PRESENT_PREWAIT=1 (ten ideas #7, 2026-12-05; hakuX's HLE_QUIRK_PRESENT_CPU_WAIT, swapchain.c): wait for
+        // the previous present's work with the queue lock NOT held. Android's queueBuffer throttle waits for that frame
+        // inside vkQueuePresentKHR anyway (the low-end logs' present samples asleep in do_sys_poll / futex), and while
+        // it does we hold queueMutex_, which parallel-RDP's ring and timeline threads need for their own submits. Same
+        // submissions in the same order; only where the wait happens moves. Not the closed present thread (11-05).
+        static const bool prewait = getenv("N64_PRESENT_PREWAIT") && *getenv("N64_PRESENT_PREWAIT") == '1';
+        if (prewait && prevPresentSync_ >= 0 && prevPresentSync_ != (int)sync_)
+            vkWaitForFences(device_, 1, &frameFences_[prevPresentSync_], VK_TRUE, 100000000ull);
+        const int64_t p1 = monoNs();
         std::lock_guard<std::mutex> lk(queueMutex_);
+        const int64_t p2 = monoNs();
         // A failed submit signals neither the fence nor the semaphore the present would wait for.
         VkResult s = vkQueueSubmit(queue_, 1, &si, frameFences_[sync_]);
+        const int64_t p3 = monoNs();
         if (s != VK_SUCCESS) { markLost("vkQueueSubmit", s); r = s; }
         else r = vkQueuePresentKHR(queue_, &pi);
-        presentNs_.fetch_add((uint64_t)(monoNs() - p0), std::memory_order_relaxed);
+        const int64_t p4 = monoNs();
+        prevPresentSync_ = (int)sync_;
+        presentNs_.fetch_add((uint64_t)(p4 - p0), std::memory_order_relaxed);
+        // Dev N64_PRESENT_SPLIT=1 (on with the pre-wait too): every 300 presents, where present()'s time went: the
+        // pre-wait, waiting for our own queue lock (parallel-RDP submitting), vkQueueSubmit, vkQueuePresentKHR. Tells
+        // the Mali "futex" present samples apart: our lock or the driver.
+        static const bool split = prewait || (getenv("N64_PRESENT_SPLIT") && *getenv("N64_PRESENT_SPLIT") == '1');
+        if (split) {
+            static int64_t sum[4] = {}, worst[4] = {};
+            static int n = 0;
+            const int64_t d[4] = {p1 - p0, p2 - p1, p3 - p2, p4 - p3};
+            for (int i = 0; i < 4; ++i) { sum[i] += d[i]; worst[i] = std::max(worst[i], d[i]); }
+            if (++n == 300) {
+                LOGI("present split (300): pre-wait %.2f ms (worst %.1f), queue lock %.2f (%.1f), submit %.2f (%.1f), "
+                     "present %.2f (%.1f)", sum[0] / 300e6, worst[0] / 1e6, sum[1] / 300e6, worst[1] / 1e6,
+                     sum[2] / 300e6, worst[2] / 1e6, sum[3] / 300e6, worst[3] / 1e6);
+                for (int i = 0; i < 4; ++i) sum[i] = worst[i] = 0;
+                n = 0;
+            }
+        }
     }
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) hitch::presented(when.presentID, newImage, monoNs(), desired == (uint64_t)INT64_MIN ? 0 : (int64_t)desired);
     if (r == VK_ERROR_DEVICE_LOST && !lost_) markLost("vkQueuePresentKHR", r);
@@ -1586,6 +1646,9 @@ void VkContext::destroy() {
     destroyLibraImage();
     destroySharpImage();
     destroyCropImage();
+    if (barsImage_) vkDestroyImage(device_, barsImage_, nullptr);
+    if (barsMem_) vkFreeMemory(device_, barsMem_, nullptr);
+    barsImage_ = VK_NULL_HANDLE; barsMem_ = VK_NULL_HANDLE;
     destroySwapchain();
     if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
     for (auto& f : frameFences_) if (f) { vkDestroyFence(device_, f, nullptr); f = VK_NULL_HANDLE; }
@@ -1792,6 +1855,61 @@ bool VkContext::ensureCropImage(uint32_t w, uint32_t h, VkFormat format) {
     cropW_ = w; cropH_ = h; cropFormat_ = format;
     LOGI("vulkan: crop edges %ux%u", w, h);
     return true;
+}
+
+bool VkContext::ensureBarsImage() {
+    if (barsImage_) return true;
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D; ci.format = VK_FORMAT_R8G8B8A8_UNORM; ci.extent = {8, 8, 1};
+    ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(device_, &ci, nullptr, &barsImage_) != VK_SUCCESS) { barsImage_ = VK_NULL_HANDLE; return false; }
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(gpu_, &mp);
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(device_, barsImage_, &req);
+    uint32_t type = UINT32_MAX;
+    for (uint32_t t = 0; t < mp.memoryTypeCount && type == UINT32_MAX; ++t)
+        if ((req.memoryTypeBits & (1u << t)) && (mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) type = t;
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize = req.size; mai.memoryTypeIndex = type;
+    if (type == UINT32_MAX || vkAllocateMemory(device_, &mai, nullptr, &barsMem_) != VK_SUCCESS) {
+        vkDestroyImage(device_, barsImage_, nullptr); barsImage_ = VK_NULL_HANDLE; barsMem_ = VK_NULL_HANDLE;
+        LOGE("vulkan: bars image memory failed: the whole image is cleared as before");
+        return false;
+    }
+    vkBindImageMemory(device_, barsImage_, barsMem_, 0);
+    LOGI("vulkan: N64_CLEAR_BARS: only the bars are cleared");
+    return true;
+}
+
+void VkContext::clearBars(VkCommandBuffer cmd, VkImage dst, int32_t winW, int32_t winH, int32_t x, int32_t y, int32_t w, int32_t h) {
+    // The 8x8 black source is cleared in this command buffer each time (64 pixels), so it needs no setup of its own.
+    VkImageSubresourceRange one{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    imageBarrier(cmd, barsImage_, one, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkClearColorValue black{};
+    vkCmdClearColorImage(cmd, barsImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &one);
+    imageBarrier(cmd, barsImage_, one, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    // The picture's rectangle, kept inside the window; an empty one leaves the whole window as one bar.
+    const int32_t x0 = std::max(0, std::min(x, winW)), y0 = std::max(0, std::min(y, winH));
+    const int32_t x1 = std::max(x0, std::min(x + std::max(w, 0), winW)), y1 = std::max(y0, std::min(y + std::max(h, 0), winH));
+    const int32_t r[4][4] = {{0, 0, winW, y0}, {0, y1, winW, winH}, {0, y0, x0, y1}, {x1, y0, winW, y1}};
+    VkImageBlit b[4]; uint32_t n = 0;
+    for (auto& q : r) {
+        if (q[2] <= q[0] || q[3] <= q[1]) continue;
+        VkImageBlit& bl = b[n++];
+        bl = VkImageBlit{};
+        bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        bl.srcOffsets[1] = {8, 8, 1};
+        bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        bl.dstOffsets[0] = {q[0], q[1], 0};
+        bl.dstOffsets[1] = {q[2], q[3], 1};
+    }
+    if (n) vkCmdBlitImage(cmd, barsImage_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          n, b, VK_FILTER_NEAREST);
 }
 
 void VkContext::destroyCropImage() {

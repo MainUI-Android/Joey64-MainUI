@@ -92,7 +92,7 @@ object RaBridge {
         queue = RaUnlockQueue.of(app)
         NativeBridge // loads libjoey64host, where the native half lives
         nativeInit()
-        userAgent = agentFor(BuildConfig.VERSION_NAME, android.os.Build.VERSION.RELEASE, coreCommit(app), userAgentClause())
+        userAgent = agentFor(BuildConfig.VERSION_NAME, android.os.Build.VERSION.RELEASE, coreVersion(app), userAgentClause())
         ready = true
         val p = prefs(app)
         // Until 2026-11-07 a dev build kept the account here unsealed; it lives in SignInStore now.
@@ -103,7 +103,10 @@ object RaBridge {
         try {
             val cm = app.getSystemService(android.net.ConnectivityManager::class.java)
             cm?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: android.net.Network) { sendLater(5_000) }
+                // A kept sign-in that got no answer (Joey64 opened offline) is tried again first: until it's in,
+                // rc_client has no account, so no game loads its set and no waiting unlock can be sent
+                // (Joey 2026-12-02: "Offline retroachievements, our own, doesn't work", "Tried both ways").
+                override fun onAvailable(network: android.net.Network) { signInAgain("back online"); sendLater(5_000) }
             })
         } catch (e: Exception) { JLog.w(TAG, "no network callback: $e") }
         // The kept account, read off the main thread: a DataStore read and a Keystore decrypt (code audit 3, p4 L1). A game
@@ -181,11 +184,11 @@ object RaBridge {
         route = next
         setHost(next.host)
         // The kept sign-in went to the old server and got no answer (a proxy that wasn't there): try it at the new one.
-        if (moved && !next.blocked) signInAgain()
+        if (moved && !next.blocked) signInAgain("the server changed")
     }
 
     /** Signs in again with the kept account when the last try got no answer (no points yet) and none is under way. */
-    private fun signInAgain() {
+    private fun signInAgain(why: String) {
         val ctx = appContext ?: return
         // Only a kept account whose sign-in got no answer (init's own first sign-in isn't under way yet here).
         fun waiting() = _account.value.let { it != null && it.score == null } && login == Login.None
@@ -193,7 +196,7 @@ object RaBridge {
         io.launch {
             val kept = try { SignInStore(ctx).load() } catch (e: Exception) { null } ?: return@launch
             if (!waiting()) return@launch
-            JLog.i(TAG, "signing in again (the server changed)")
+            JLog.i(TAG, "signing in again ($why)")
             login = Login.Token
             loginWithToken(kept.user, kept.token)
         }
@@ -205,6 +208,9 @@ object RaBridge {
         if (!ready) return
         applyRoute(o)
         setOptions(o.achievements && !route.blocked, o.encore, o.spectator, o.unofficial)
+        // The kept sign-in never got an answer (opened offline, back online since): try it now, so the set loads
+        // once it's in (achievements.cpp g_loadAgain) instead of the whole play going without achievements.
+        if (o.achievements && !route.blocked) signInAgain("a game is starting")
         offThisGame = o.achievements && route.blocked
         if (offThisGame) JLog.i(TAG, "game starts without achievements: RAOfflineProxy is picked and isn't running")
     }
@@ -361,7 +367,9 @@ object RaBridge {
                         c.requestMethod = "POST"
                         c.doOutput = true
                         c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                        val form = if (richPresence) post else withoutRichPresence(post)
+                        // Rich presence always goes in a Hardcore play (RetroAchievements' compliance rule B5: it can't
+                        // be turned off in Hardcore); the Rich presence switch applies to Casual plays only.
+                        val form = if (richPresence || RaHardcore.on()) post else withoutRichPresence(post)
                         c.outputStream.use { it.write(form.toByteArray()) }
                     }
                     try {
@@ -430,7 +438,15 @@ object RaBridge {
         var left = 0
         for (u in waiting) {
             val secs = ((System.currentTimeMillis() - u.atMs) / 1000).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
-            val req = awardRequest(u.id, u.hash, secs, u.hardcore).takeIf { it.isNotEmpty() }?.let { JSONObject(it) } ?: return
+            // No live sign-in yet (the kept one got no answer): they wait for it, tried again each minute, rather than
+            // stopping here for good as they did (the queue only moved again at the next app start online).
+            val req = awardRequest(u.id, u.hash, secs, u.hardcore).takeIf { it.isNotEmpty() }?.let { JSONObject(it) }
+            if (req == null) {
+                JLog.i(TAG, "offline queue: ${waiting.size} waiting for the sign-in")
+                signInAgain("unlocks are waiting")
+                sendLater()
+                return
+            }
             val (status, body) = httpPost(req.optString("url"), req.optString("post"))
             if (RaUnlockQueue.settled(status, body)) {
                 val answer = try { JSONObject(String(body!!)) } catch (e: Exception) { JSONObject() }
@@ -514,9 +530,8 @@ object RaBridge {
     @JvmStatic external fun pauseWait(): Int
 
     /** The bundled core's commit (core-version.txt), 7 digits, or "unknown". */
-    private fun coreCommit(ctx: Context): String = try {
-        ctx.assets.open("core-version.txt").bufferedReader().readLines().firstOrNull { it.startsWith("commit:") }
-            ?.substringAfter(':')?.trim()?.substringBefore(' ')?.take(7)?.takeIf { it.isNotEmpty() } ?: "unknown"
+    private fun coreVersion(ctx: Context): String = try {
+        coreVersionOf(ctx.assets.open("core-version.txt").bufferedReader().readText())
     } catch (e: Exception) { "unknown" }
     @JvmStatic private external fun gameLoaded(): Boolean
 }
@@ -525,5 +540,18 @@ object RaBridge {
  * The User-Agent RetroAchievements asks emulators for (hardcore compliance: "Name/version (OS) core/version"):
  * "Joey64/0.2.2 (Android 14) mupen64plus_next_libretro/5418b28 rcheevos/12.1.0".
  */
+/**
+ * The core's version for the User-Agent, from core-version.txt: a release core (built from the core's rel-<version>
+ * branch, tagged v<version>) is "v<version>"; any other build its commit, 7 characters (RetroAchievements' compliance
+ * page asks for the core's version, 2026-12-01 re-check).
+ */
+internal fun coreVersionOf(text: String): String {
+    val lines = text.lines()
+    val branch = lines.firstOrNull { it.startsWith("branch:") }?.substringAfter(':')?.trim().orEmpty()
+    Regex("rel-([0-9][0-9A-Za-z.-]*)").matchEntire(branch)?.let { return "v" + it.groupValues[1] }
+    return lines.firstOrNull { it.startsWith("commit:") }?.substringAfter(':')?.trim()?.substringBefore(' ')?.take(7)
+        ?.takeIf { it.isNotEmpty() } ?: "unknown"
+}
+
 internal fun agentFor(app: String, android: String, core: String, clause: String): String =
     "Joey64/$app (Android $android) mupen64plus_next_libretro/$core $clause".trim()

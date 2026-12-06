@@ -55,17 +55,17 @@ export async function store(db, r, day, count) {
     switch (e.type) {
       case "session":
         return db.prepare(
-          "INSERT INTO sessions (report, md5, header, renderer, scale, settings, seconds, emu_fps, drawn_fps, dupes, underruns, ended, frames, first_frame_ms, frames_timed, p95_ms, p99_ms, slow_frames, lag_ms, lag_max_ms, thermal_max, headroom_max, thermal_drops, rdp_sync, cpu_core, refresh_hz, cheats, from_state, driver_rule, renderer_rule, trial_level, picked_by, netplay, log, work_ms, driver_id, log_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO sessions (report, md5, header, renderer, scale, settings, seconds, emu_fps, drawn_fps, dupes, underruns, ended, frames, first_frame_ms, frames_timed, p95_ms, p99_ms, slow_frames, lag_ms, lag_max_ms, thermal_max, headroom_max, thermal_drops, rdp_sync, cpu_core, refresh_hz, cheats, from_state, driver_rule, renderer_rule, trial_level, picked_by, netplay, log, work_ms, driver_id, log_id, app_version, bg_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ).bind(id, e.md5, e.header, e.renderer, e.scale, e.settings, e.seconds, e.emu_fps, e.drawn_fps, e.dupes, e.underruns, e.ended,
             e.frames, e.first_frame_ms, e.frames_timed, e.p95_ms, e.p99_ms, e.slow_frames, e.lag_ms, e.lag_max_ms, e.thermal_max, e.headroom_max, e.thermal_drops, e.rdp_sync, e.cpu_core, e.refresh_hz, e.cheats, e.from_state,
-            e.driver_rule, e.renderer_rule, e.trial_level, e.picked_by, e.netplay, e.log, e.work_ms, e.driver_id, e.log_id ?? null);
+            e.driver_rule, e.renderer_rule, e.trial_level, e.picked_by, e.netplay, e.log, e.work_ms, e.driver_id, e.log_id ?? null, e.app_version ?? null, e.bg_seconds ?? null);
       case "cover":
         return db.prepare("INSERT INTO covers (report, md5, kind, header, title, cover) VALUES (?, ?, ?, ?, ?, ?)")
           .bind(id, e.md5, e.kind, e.header, e.title, e.cover);
       case "import":
         return db.prepare(
-          "INSERT INTO imports (report, source, layout, games, in_library, saves_found, states_found, saves_copied, states_copied, already, replaced, kept, failed, unmatched) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ).bind(id, e.source, e.layout, e.games, e.in_library, e.saves_found, e.states_found, e.saves_copied, e.states_copied, e.already, e.replaced, e.kept, e.failed, e.unmatched);
+          "INSERT INTO imports (report, source, layout, games, in_library, saves_found, states_found, saves_copied, states_copied, already, replaced, kept, failed, unmatched, failed_why) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(id, e.source, e.layout, e.games, e.in_library, e.saves_found, e.states_found, e.saves_copied, e.states_copied, e.already, e.replaced, e.kept, e.failed, e.unmatched, e.failed_why ?? null);
       case "library":
         return db.prepare(
           "INSERT INTO library_scans (report, folders, folders_skipped, files, games, not_roms, failed, other_files, names) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

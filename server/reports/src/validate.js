@@ -139,6 +139,11 @@ function event(e) {
         log: e.log === undefined || e.log === null ? null : logText(e.log),
         // Added 2026-11-24 (migrations/0008-session-logs.sql): the id the session's whole log is posted under (/v1/log).
         log_id: e.logId === undefined || e.logId === null ? null : logId(e.logId),
+        // Added 2026-12-05 (migrations/0013-session-app.sql): the app version the play ran on (the report's app is the
+        // sender's: a play sent after an update counted as the new version).
+        app_version: str(e.appVersion, "appVersion", 32),
+        // Added 2026-12-05 (migrations/0014-session-background.sql): seconds in the background when Android ended it.
+        bg_seconds: num(e.bgSeconds, "bgSeconds", 0, 30 * 24 * 3600, { int: true }),
       };
     case "nocover":
     case "replaced":
@@ -157,6 +162,7 @@ function event(e) {
         source: oneOf(e.source, "source", ["fz", "retroarch"]),
         layout: e.layout === undefined || e.layout === null ? null : oneOf(e.layout, "layout", LAYOUTS),
         ...Object.fromEntries(IMPORT_COUNTS.map(([k, col]) => [col, num(e[k], k, 0, 1e6, { int: true })])),
+        failed_why: failedWhy(e.failedWhy),
       };
     case "library":
       // Added 2026-11-30 (migrations/0010-library.sql): the library scan's counts and the names of the files and folders
@@ -210,6 +216,17 @@ function libraryNames(v) {
     for (const n of list) str(n, `names.${k}`, 120, { optional: false });
   }
   return s;
+}
+
+/**
+ * Why an import's files failed (migrations/0012, 2026-12-05): up to 8 short lines with no names, kept joined by "; ".
+ * Absent: null (apps before it).
+ */
+function failedWhy(v) {
+  if (v === undefined || v === null) return null;
+  if (!Array.isArray(v) || v.length > 8) throw new Invalid("failedWhy not a list of 8 at most");
+  const lines = v.map((s, i) => str(s, `failedWhy[${i}]`, 60, { optional: false }));
+  return lines.length ? lines.join("; ") : null;
 }
 
 /** An import's counts: the app's name, the column's. */

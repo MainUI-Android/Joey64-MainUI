@@ -86,7 +86,7 @@ class GpuRulesTest {
             assertTrue(n, GpuRules.tested(GpuRules.family(adreno, n, null)))
         assertTrue(GpuRules.tested(GpuRules.family(arm, "Mali-G615 MC6", null)))
         assertTrue(GpuRules.tested(GpuRules.family(arm, "Mali-G52 MC2", null)))
-        for (n in listOf("Adreno (TM) 750", "Adreno (TM) 660", "Adreno (TM) A32"))
+        for (n in listOf("Adreno (TM) 750", "Adreno (TM) 660", "Adreno (TM) 22"))
             assertFalse(n, GpuRules.tested(GpuRules.family(adreno, n, null)))
         assertFalse(GpuRules.tested(GpuRules.family(arm, "Mali-G57 MC2", null)))
         assertFalse(GpuRules.tested(GpuRules.family(0x10DE, "Tegra", null)))
@@ -161,6 +161,9 @@ class GpuRulesTest {
     @Test fun newFamilies() {
         // a marketing name gets its model, so Turnip
         assertEquals(613, GpuRules.family(adreno, "Adreno (TM) A12", null).model)
+        // the G3x Gen 2's A32 is a 740 (Mesa FDA32), on the system driver and on Turnip
+        assertEquals(740, GpuRules.family(adreno, "Adreno (TM) A32", null).model)
+        assertEquals(740, GpuRules.family(adreno, "Turnip Adreno (TM) A32", null).model)
         // kgsl fills in a name without a number; the name's number wins over kgsl's
         assertEquals(650, GpuRules.family(adreno, "Adreno (TM) A1", "Adreno650v2").model)
         assertEquals(740, GpuRules.family(adreno, "Adreno (TM) 740", "Adreno999v1").model)
@@ -262,6 +265,14 @@ class GpuRulesTest {
         // a driver above the Android version is left out
         assertFalse(GpuRules.Driver.APEX in names(GpuRules.family(adreno, "Adreno (TM) 740", null), 32))
         assertTrue(GpuRules.Driver.APEX in names(GpuRules.family(adreno, "Adreno (TM) 740", null), 33))
+        // a CPU without LSE atomics (ARMv8.0): Apex (inline LSE, SIGILL on report 528) is left out, the rest stay
+        val a740v80 = GpuRules.chain(GpuRules.family(adreno, "Adreno (TM) 740", null), 35, lse = false).value
+        assertFalse(GpuRules.Driver.APEX in a740v80)
+        assertEquals(names(GpuRules.family(adreno, "Adreno (TM) 740", null), 35) - GpuRules.Driver.APEX, a740v80)
+        assertEquals("Needs a newer CPU", GpuRules.failedLabel(GpuRules.CPU))
+        assertFalse(CpuFeatures.lse("processor : 0" + "\n" + "Features : fp asimd evtstrm aes pmull sha1 sha2 crc32 cpuid" + "\n"))
+        assertTrue(CpuFeatures.lse("processor : 0" + "\n" + "Features : fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp" + "\n"))
+        assertTrue(CpuFeatures.lse(""))
         assertFalse(GpuRules.Driver.PANVK in names(GpuRules.family(0x13B5, "Mali-G615", null), 34))
         assertEquals(GpuRules.Driver.ARMSX2, GpuRules.autoDriver(GpuRules.family(adreno, "Adreno (TM) 650", null)).value)
         // the 613: our Turnip first (no GPU lost in 10-minute plays), the system driver next

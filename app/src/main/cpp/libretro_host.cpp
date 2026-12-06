@@ -240,6 +240,11 @@ static void (*g_viTrim)(int*) = nullptr;
 static unsigned (*g_rdpWaits)() = nullptr;
 // Nanoseconds the core has waited for the GPU so far (joey64_rdp_wait_ns; null on an older core), for the stats line.
 static uint64_t (*g_rdpWaitNs)() = nullptr;
+// The GPU's own time on the RDP's render passes so far (joey64_rdp_gpu_ns, counted while N64_GPU_TIME=1, which the
+// host sets for every play unless the env says 0; null on an older core). Low-end work 2026-12-05: the stats line says
+// how long the GPU took to draw a frame, so a player's log tells a GPU-bound device (Mali-G52, Adreno 610: one 24 ms
+// read-back wait a frame) from a CPU-bound one. 0 where the driver lacks hostQueryReset (Vulkan 1.1 Malis, PowerVR).
+static uint64_t (*g_rdpGpuNs)() = nullptr;
 // The core's pipeline compiles: running now (low 16 bits) and finished so far (joey64_rdp_compiling; null on an older
 // core), for the GPU trial: no picture while the driver still compiles isn't a failed driver (2026-12-01).
 static uint64_t (*g_rdpCompiling)() = nullptr;
@@ -627,7 +632,9 @@ int g_slowListCount = 0;
 // (it runs at another resolution), read as totals by workTotals; the app takes the differences over stretches of play.
 std::atomic<double> g_workSum{0};
 std::atomic<uint32_t> g_workFrames{0};
+static double g_lastFrameWorkMs = 0; // the emu thread's last noteFrameTime (DEV N64_PERF_HINT_WALL)
 void noteFrameTime(double ms) {
+    g_lastFrameWorkMs = ms;
     uint32_t n = g_frameRingCount.load(std::memory_order_relaxed);
     if (!g_fastForward.load(std::memory_order_relaxed)) {
         g_workSum.store(g_workSum.load(std::memory_order_relaxed) + ms, std::memory_order_relaxed);
@@ -976,9 +983,13 @@ void traceFrame(double audioWaitMs) {
         a.clear(); w.clear(); s.clear(); u.clear(); n = 0;
     }
 }
-// Taps are held for kMinPressPolls polls: some games (Pokemon Snap's tutorial) ignore a press
-// that is visible for a single frame.
-constexpr int kMinPressPolls = 4;
+// A tap the poll never saw down (pressed and let go between two polls: adb's key presses, a touch tap) is held for
+// kMinTapPolls polls: some games (Pokemon Snap's tutorial) ignore a press that is visible for a single frame. A press
+// the poll sees down is held for at least g_minPressPolls and then follows the button: a hold of 4 for every press made
+// a quick tap of jump a full hop in Smash Remix (player, 2026-12-05: short hops need jump let go within the jump squat).
+// N64_MIN_PRESS=<polls> sets g_minPressPolls (dev, 1-4; read at game start, readPressScript).
+constexpr int kMinTapPolls = 4;
+int g_minPressPolls = 2;
 int g_tapHold[kPorts][16] = {};
 // Presses taken back (a closing lid's touch, LidTouch): bits whose tap hold ends at the next poll.
 std::atomic<int> g_tapForget[kPorts] = {};
@@ -1004,6 +1015,8 @@ static bool g_logPresses = false;
 static int g_lastPressLogged = -1;
 static std::vector<std::pair<uint32_t, int>> g_pressScript;
 static void readPressScript() {
+    if (const char* m = getenv("N64_MIN_PRESS")) { const int n = atoi(m); if (n >= 1 && n <= 4) g_minPressPolls = n; }
+    LOGI("input: presses held at least %d polls, taps let go before a poll %d", g_minPressPolls, kMinTapPolls);
     g_logPresses = getenv("N64_LOG_PRESSES") && getenv("N64_LOG_PRESSES")[0] == '1';
     g_pressScript.clear();
     if (const char* s = getenv("N64_PRESS_SCRIPT")) {
@@ -1021,12 +1034,15 @@ void sampleButtons() {
     for (int p = 0; p < kPorts; ++p) {
         int taps = g_tapped[p].exchange(0), held = 0;
         const int forget = g_tapForget[p].exchange(0);
+        const int down = g_buttons[p].load();
         for (int i = 0; i < 16; ++i) {
-            if (taps & (1 << i)) g_tapHold[p][i] = kMinPressPolls;
+            // Pressed since the last poll: still down, it shows as long as it's held (at least g_minPressPolls);
+            // already let go, it shows for kMinTapPolls.
+            if (taps & (1 << i)) g_tapHold[p][i] = (down & (1 << i)) ? g_minPressPolls : kMinTapPolls;
             if (forget & (1 << i)) g_tapHold[p][i] = 0;
             if (g_tapHold[p][i] > 0) { --g_tapHold[p][i]; held |= 1 << i; }
         }
-        g_polledButtons[p] = g_buttons[p].load() | held | (p == 0 ? g_probeMask : 0);
+        g_polledButtons[p] = down | held | (p == 0 ? g_probeMask : 0);
         // Turbo: pressed for the first half of each beat, let go for the second (10 a second: 3 polls each).
         const int t = g_turboOn.load() ? g_turboMask[p].load() : 0;
         if (t & g_polledButtons[p]) {
@@ -1165,6 +1181,16 @@ void logStats() {
     }
     double audioIn, audioOut; g_audio.takeRates(secs, audioIn, audioOut);
     char split[96] = "";
+    char drew[48] = "";
+    {
+        static uint64_t drawNsBefore = 0;
+        if (g_vulkan && g_rdpGpuNs && g_statRuns > 0) {
+            const uint64_t n = g_rdpGpuNs();
+            const uint64_t d = n >= drawNsBefore ? n - drawNsBefore : n;
+            drawNsBefore = n;
+            if (d > 0) snprintf(drew, sizeof drew, ", GPU drew %.2f ms a frame", d / 1e6 / g_statRuns);
+        }
+    }
     {
         static uint64_t gpuNsBefore = 0;
         if (g_vulkan && g_statRuns > 0) {
@@ -1180,11 +1206,11 @@ void logStats() {
                           g_statFenceMs / g_statRuns, g_statPresentMs / g_statRuns);
         }
     }
-    LOGI("stats: %.1f emu fps, %.1f presented, %.1f dupes (%ux%u), run %.2f ms%s, wait %.2f ms, "
+    LOGI("stats: %.1f emu fps, %.1f presented, %.1f dupes (%ux%u), run %.2f ms%s%s, wait %.2f ms, "
          "audio wait %.2f ms, fill %.0f/%.0f ms, %d underruns, device %.0f ms%s, slowest frame %.1f ms, %d over 33 ms%s%s, "
          "audio in %.0f Hz, out %.0f Hz",
          g_statRuns / secs, g_statPresents / secs, g_statDupes / secs, g_lastW, g_lastH,
-         g_statRunMs / g_statRuns, split, g_statWaitMs / g_statRuns, g_statAudioWaitMs / g_statRuns, fillMs,
+         g_statRunMs / g_statRuns, split, drew, g_statWaitMs / g_statRuns, g_statAudioWaitMs / g_statRuns, fillMs,
          targetMs, underruns, g_audio.outputLatencyMs(), lat, g_statSlowestMs, g_statSlowFrames,
          gpuClockText().c_str(), Thermal::text().c_str(), audioIn, audioOut);
     hitch::logStatus();
@@ -1519,6 +1545,7 @@ bool runStateRequest(StateRequest& req, int timeoutMs) {
 // cpu_capacity, not from the thread's affinity, which leaves out cores the phone has parked (see splitBigCores).
 static cpu_set_t g_bigCpus;
 static int g_primeCpu = -1;
+static int g_cpuCount = 0; // cores with a cpu_capacity file (pinToBigCores)
 
 // Keep the emulation thread on the big cores (capacity within 80% of the fastest): left to the
 // scheduler it starts on little cores and only migrates as load builds. M4 adds thermal fallback.
@@ -1533,6 +1560,7 @@ void pinToBigCores() {
         fclose(f);
         if (cap[n] > maxCap) maxCap = cap[n];
     }
+    g_cpuCount = n;
     if (!maxCap) return;
     cpu_set_t set; CPU_ZERO(&set);
     std::string cores;
@@ -1572,6 +1600,15 @@ bool splitBigCores() {
             for (int i = 0; i < CPU_SETSIZE; ++i) if (CPU_ISSET(i, &big)) last = i;
         }
         rest = big; CPU_CLR(last, &rest);
+        // Dev N64_PIN_REST=nonemu (ten ideas #5, 2026-12-05): the helpers (parallel-RDP's ring, timeline and pipeline
+        // threads, the DRC compile thread, the watchdog, the GPU clock keep-alive) get every core but the emulation
+        // thread's, little ones too. On a 2+6 SoC (Helio G85, RG 55G1) "the other big cores" is one core for all of them.
+        static const bool nonEmu = getenv("N64_PIN_REST") && strcmp(getenv("N64_PIN_REST"), "nonemu") == 0;
+        if (nonEmu && g_cpuCount > 1) {
+            CPU_ZERO(&rest);
+            for (int i = 0; i < g_cpuCount; ++i) if (i != last) CPU_SET(i, &rest);
+            LOGI("emu thread split: helpers on every core but cpu %d (N64_PIN_REST=nonemu)", last);
+        }
         CPU_ZERO(&one); CPU_SET(last, &one);
         if (sched_setaffinity(0, sizeof one, &one) != 0) {
             if (tries++ < 3 || tries % 60 == 0) LOGI("emu thread: cpu %d is parked (%s), trying again in 0.5 s", last, strerror(errno));
@@ -1594,7 +1631,14 @@ bool splitBigCores() {
             if (tid <= 0 || tid == self) continue;
             cpu_set_t s; CPU_ZERO(&s);
             if (sched_getaffinity(tid, sizeof s, &s) == 0 && (CPU_EQUAL(&s, &big) || CPU_EQUAL(&s, &one) || inBigOnly(s)) &&
-                sched_setaffinity(tid, sizeof rest, &rest) == 0) moved += std::to_string(tid) + " ";
+                sched_setaffinity(tid, sizeof rest, &rest) == 0) {
+                moved += std::to_string(tid) + " ";
+                // Dev N64_HELPER_NICE=<n> (ten ideas #5, 2026-12-05): the moved threads inherited the emulation thread's
+                // nice -19; at <n> (e.g. -4 or 0) the emulation thread wins any core it shares with them (RG 55G1:
+                // "waits on other threads"; AIR X: preempted 338 times in a window).
+                static const char* niceEnv = getenv("N64_HELPER_NICE");
+                if (niceEnv && *niceEnv) setpriority(PRIO_PROCESS, tid, std::clamp(atoi(niceEnv), -20, 19));
+            }
         }
         closedir(d);
     }
@@ -1684,6 +1728,15 @@ void runLoop() {
     // governor keeps the GPU low (Portal: 401 MHz, 12.8 ms a frame; pinned 8.05 ms).
     const bool pinOnWaits = turboEnv && *turboEnv == '3';
     bool pinOn = false; int64_t pinCheckAt = 0; unsigned pinWaitsBefore = 0; int pinQuiet = 0;
+    // DEV N64_PIN_SHORT=1 (with mode 3; azahar-rf deep dive idea 9, power): the pin only while frames run short of
+    // time, not on waits alone (10+ waits a second is most of play in OoT and Smash, so the clock was held nearly
+    // always). On: 10+ waits AND 3+ frames a second whose run took over 85% of the frame. Held, it's let go every
+    // pinHoldS seconds for a test: the first second is left out (the governor takes some hundreds of ms to bring the
+    // clock down, so it would read short frames that the low clock hasn't caused yet), and 3+ long frames in the second
+    // take it back and double the hold (10 s to 120 s). In fast-forward frames are always long, so there it pins on waits
+    // alone, as mode 3 does, and is never let go for a test. A pin that ends after 5 quiet seconds starts over at 10 s.
+    const bool pinShort = pinOnWaits && getenv("N64_PIN_SHORT") && *getenv("N64_PIN_SHORT") == '1';
+    int pinLong = 0, pinHoldS = 10, pinTesting = 0; int64_t pinSince = 0;
     // DEV (N64_GPU_COUNTERS=1): Adreno GPU clock and busy % every 5 s, read through a KGSL context of our own
     GpuCounters gpuCounters;
     // Dev (item 31 heat runs): N64_FF_START=1 starts in fast-forward, as if R3 had been pressed
@@ -1699,6 +1752,22 @@ void runLoop() {
     const int64_t hintFfNs = (hintFfEnv && *hintFfEnv ? atoll(hintFfEnv) : 1000) * 1000;
     bool hintThreadsAdded = false;
     PerfHint perfHint;
+    // DEV, azahar-rf deep dive ideas 3-4 (power): N64_PERF_HINT_WALL=1 reports each frame's wall work (acquire,
+    // emulation, present; no pacing sleep) instead of the thread's CPU time; N64_PERF_HINT_TARGET=<percent> sets the
+    // capped target to that share of the game's frame (default 50 = half a 60 Hz frame, as before; the emu thread is
+    // already pinned to the fastest core, so a higher share only lets its clock run lower); N64_PERF_HINT_POWER=1
+    // asks for power efficiency (Android 15+).
+    const bool hintWall = getenv("N64_PERF_HINT_WALL") && *getenv("N64_PERF_HINT_WALL") == '1';
+    const int hintPct = getenv("N64_PERF_HINT_TARGET") ? atoi(getenv("N64_PERF_HINT_TARGET")) : 0;
+    bool hintPowerAsked = !(getenv("N64_PERF_HINT_POWER") && *getenv("N64_PERF_HINT_POWER") == '1');
+    // DEV N64_PERF_HINT_GPU=1 (deep dive idea 2): each frame's wall work with its CPU and GPU parts; the GPU part is
+    // the core's joey64_rdp_gpu_ns (render passes, read 2-3 frames late), which counts only with N64_GPU_TIME=1.
+    const bool hintGpu = getenv("N64_PERF_HINT_GPU") && *getenv("N64_PERF_HINT_GPU") == '1';
+    uint64_t (*rdpGpuNs)() = hintGpu && core.handle ? reinterpret_cast<uint64_t (*)()>(dlsym(core.handle, "joey64_rdp_gpu_ns")) : nullptr;
+    if (hintGpu) LOGI("performance hint: GPU time %s", !rdpGpuNs ? "missing (older core)"
+                      : getenv("N64_GPU_TIME") && *getenv("N64_GPU_TIME") == '1' ? "from the core"
+                      : "0: the core counts it only with N64_GPU_TIME=1");
+    uint64_t hintGpuBefore = rdpGpuNs ? rdpGpuNs() : 0;
     // EXPERIMENT (rewind_test.h): N64_REWIND_TEST=<frames between snapshots>.
     const int rewindEvery = getenv("N64_REWIND_TEST") ? atoi(getenv("N64_REWIND_TEST")) : 0;
     // Dev: N64_CRASH_TEST=<frames> crashes the game that many frames in, to check the crash flush: the kept copy of
@@ -2115,7 +2184,33 @@ void runLoop() {
                 // The core's own present (video_refresh inside retro_run) is present time, not emulation.
                 const double presentInRunMs = (g_vk.presentNs() - presentNsBefore) / 1e6;
                 const double fenceInRunMs = (g_vk.fenceWaitNs() - fenceNsBefore) / 1e6; // the core's wait_sync_index
-                if (pinOnWaits && g_rdpWaits) {
+                if (pinShort && !ff && std::chrono::duration<double, std::milli>(t3 - t1).count() - presentInRunMs >
+                                            0.85e3 / g_av.timing.fps) ++pinLong;
+                if (pinShort && g_rdpWaits) {
+                    const int64_t nowMs = steadyMs();
+                    if (nowMs - pinCheckAt >= 1000) {
+                        pinCheckAt = nowMs;
+                        const unsigned w = g_rdpWaits(), d = w - pinWaitsBefore;
+                        pinWaitsBefore = w;
+                        const int longFrames = pinLong; pinLong = 0;
+                        if (pinTesting == 2) {
+                            pinTesting = 1; // the clock is still coming down: this second doesn't count
+                        } else if (pinTesting == 1) {
+                            pinTesting = 0;
+                            if ((longFrames >= 3 || ff) && d >= 10) {
+                                pinQuiet = 0; pinOn = clockPin.start(); pinSince = nowMs; pinHoldS = std::min(pinHoldS * 2, 120);
+                                LOGI("GPU clock pin back on: %d long frames without it (next test in %d s)", longFrames, pinHoldS);
+                            } else { pinHoldS = 10; LOGI("GPU clock pin stays off: %d long frames without it", longFrames); }
+                        } else if (pinOn && (d < 10 ? ++pinQuiet >= 5 : !ff && nowMs - pinSince >= pinHoldS * 1000LL)) {
+                            clockPin.stop(); pinOn = false;
+                            if (d < 10) { pinHoldS = 10; LOGI("GPU clock pin off: no GPU waits for 5 s"); }
+                            else { pinTesting = 2; LOGI("GPU clock pin let go for a test after %d s", pinHoldS); }
+                        } else if (!pinOn && d >= 10 && (longFrames >= 3 || ff)) {
+                            pinQuiet = 0; pinOn = clockPin.start(); pinSince = nowMs;
+                            LOGI("GPU clock pin %s: %u GPU waits, %d long frames in the last second", pinOn ? "on" : "failed", d, longFrames);
+                        } else if (d >= 10) pinQuiet = 0;
+                    }
+                } else if (pinOnWaits && g_rdpWaits) {
                     const int64_t nowMs = steadyMs();
                     if (nowMs - pinCheckAt >= 1000) {
                         pinCheckAt = nowMs;
@@ -2530,8 +2625,16 @@ void runLoop() {
         if (rewindEvery > 0 && g_framesRun > 60)
             rewindTest.frame(rewindEvery, [] { return core.serialize_size(); }, [](void* d, size_t n) { return core.serialize(d, n); });
         if (useHint) {
-            perfHint.setTargetNs((ff || g_bench) && hintFfNs > 0 ? hintFfNs : 1000000000LL / 60 / 2);
-            perfHint.reportFrame();
+            const int64_t capped = hintPct > 0 && hintPct <= 100 && g_av.timing.fps > 0
+                                   ? (int64_t)(1e9 / g_av.timing.fps * hintPct / 100) : 1000000000LL / 60 / 2;
+            perfHint.setTargetNs((ff || g_bench) && hintFfNs > 0 ? hintFfNs : capped);
+            if (hintGpu) {
+                const uint64_t g = rdpGpuNs ? rdpGpuNs() : 0;
+                perfHint.reportFrameWithGpu((int64_t)(g_lastFrameWorkMs * 1e6), (int64_t)(g >= hintGpuBefore ? g - hintGpuBefore : 0));
+                hintGpuBefore = g;
+            } else if (hintWall) perfHint.reportWorkNs((int64_t)(g_lastFrameWorkMs * 1e6));
+            else perfHint.reportFrame();
+            if (!hintPowerAsked) { hintPowerAsked = true; perfHint.preferPowerEfficiency(); }
         }
         if (split && checkSplitCore()) splitIn = 30; // back on cpu 7 alone once it's up again
         if (split && --splitIn == 0) {
@@ -2580,6 +2683,65 @@ std::string romGameId(const std::vector<uint8_t>& rom) {
     std::string id;
     for (size_t i = 0x3B; i < 0x3F; ++i) { char c = at(i); id += (c >= 0x20 && c < 0x7F) ? c : '?'; }
     return id;
+}
+
+// Per-game cartridge fixes (Joey 2026-12-01: "add thornmarked to queue to fix"): a dump whose code doesn't run on a
+// core without the CPU's data cache gets the bytes that do in the copy the core is given (the user's file is never
+// written). Matched by game code, header CRCs, size and the bytes being there as dumped; offsets and bytes in .z64 order,
+// whatever the file's byte order. The core boots a ROM whose header CRC doesn't match with the checksum it computes.
+// N64_CART_FIX=0 turns them off.
+struct CartFix { const char* id; uint32_t crc1, crc2; size_t size; size_t offset; uint8_t was[4], now[4]; const char* why; };
+static const CartFix kCartFixes[] = {
+    // Thornmarked (N64brew Game Jam 2020 demo, NTSC NEDE and PAL NEDP: the same code at the same place):
+    // terrain_init (0x80003300) allocates one 0x88-byte display-list block but builds two lists, the second past its
+    // end; later allocations write over it. On hardware the lists stay in the CPU's data cache (only the vertices are
+    // written back), so RDRAM keeps them; mupen64plus has no data cache and the RSP ran junk: black screen. The block
+    // made 0x110 (addiu a0, zero, 0x88 at 0x800033b8) holds both (queue 'Thornmarked: cause found', 2026-11-16: a ROM so
+    // patched reached PRESS START on the Pocket Block).
+    {"NED", 0x3C9CEB20, 0xCC5094E9, 2591882, 0x3FB8, {0x24, 0x04, 0x00, 0x88}, {0x24, 0x04, 0x01, 0x10},
+     "Thornmarked: its terrain display lists get a block that holds both"},
+};
+
+// The index in [rom] of .z64 byte [i], for the file's byte order.
+static size_t z64Index(const std::vector<uint8_t>& rom, size_t i) {
+    switch (rom[0]) {
+        case 0x37: return i ^ 1;
+        case 0x40: return i ^ 3;
+        default:   return i;
+    }
+}
+
+// Applies the fix for [rom] if there is one; the log line, or "" when none applies. The bytes it changed go in [undo]
+// (index, old byte), so the caller can put the user's bytes back once the core has its copy.
+std::string applyCartFix(std::vector<uint8_t>& rom, std::vector<std::pair<size_t, uint8_t>>& undo) {
+    if (rom.size() < 0x40) return "";
+    const char* off = getenv("N64_CART_FIX");
+    if (off && *off == '0') return "";
+    auto be32 = [&](size_t i) {
+        uint32_t v = 0;
+        for (size_t k = 0; k < 4; ++k) v = (v << 8) | rom[z64Index(rom, i + k)];
+        return v;
+    };
+    const std::string id = romGameId(rom);
+    for (const CartFix& f : kCartFixes) {
+        if (id.compare(0, 3, f.id) != 0 || be32(0x10) != f.crc1 || be32(0x14) != f.crc2 || rom.size() != f.size) continue;
+        if (f.offset + 4 > rom.size() || (f.offset & 3)) continue;
+        bool as = true, done = true;
+        for (size_t k = 0; k < 4; ++k) {
+            const uint8_t b = rom[z64Index(rom, f.offset + k)];
+            as = as && b == f.was[k];
+            done = done && b == f.now[k];
+        }
+        if (done) return std::string("cartridge fix: ") + f.why + " (already in this file)";
+        if (!as) return std::string("cartridge fix: ") + f.why + ": not applied, other bytes at its place";
+        for (size_t k = 0; k < 4; ++k) {
+            const size_t i = z64Index(rom, f.offset + k);
+            undo.emplace_back(i, rom[i]);
+            rom[i] = f.now[k];
+        }
+        return std::string("cartridge fix: ") + f.why;
+    }
+    return "";
 }
 
 // For the session log: what was loaded, so a tester's log names the exact dump (header name, CRCs, size, byte order).
@@ -2690,6 +2852,7 @@ JNIEXPORT jboolean JNICALL JNI(loadCore)(JNIEnv* env, jobject, jstring path, jst
     g_viTrim = reinterpret_cast<void (*)(int*)>(dlsym(core.handle, "joey64_vi_trim"));
     g_rdpWaits = reinterpret_cast<unsigned (*)()>(dlsym(core.handle, "joey64_rdp_waits"));
     g_rdpWaitNs = reinterpret_cast<uint64_t (*)()>(dlsym(core.handle, "joey64_rdp_wait_ns"));
+    g_rdpGpuNs = reinterpret_cast<uint64_t (*)()>(dlsym(core.handle, "joey64_rdp_gpu_ns"));
     g_rdpSettle = reinterpret_cast<void (*)()>(dlsym(core.handle, "joey64_rdp_settle"));
     g_rdpCompiling = reinterpret_cast<uint64_t (*)()>(dlsym(core.handle, "joey64_rdp_compiling"));
     vruAttach(core.handle, g_systemDir.c_str());   // Voice Recognition Unit (Hey You, Pikachu!): the core's VRU calls come to vru.cpp
@@ -3019,6 +3182,8 @@ JNIEXPORT jboolean JNICALL JNI(loadGame)(JNIEnv* env, jobject, jstring rom, jstr
     // explicit option override (--es opts) wins.
     static const char* const kSyncRdpGames[] = {"NPF", "NRI", "NRE", "NCU", "NYS", "NSL", "NBC", "NTQ", "NOM", "NKE"};
     std::string id = romGameId(buf);
+    std::vector<std::pair<size_t, uint8_t>> cartUndo;
+    if (!disk) { const std::string fix = applyCartFix(buf, cartUndo); if (!fix.empty()) LOGI("%s", fix.c_str()); }
     auto idIn = [&](auto& list) { return std::any_of(std::begin(list), std::end(list), [&](const char* g) { return id.compare(0, 3, g) == 0; }); };
     g_ffKeepSync = idIn(kSyncRdpGames);
     auto syncOpt = g_optionOverrides.find("mupen64plus-parallel-rdp-synchronous");
@@ -3074,10 +3239,21 @@ JNIEXPORT jboolean JNICALL JNI(loadGame)(JNIEnv* env, jobject, jstring rom, jstr
     // so the screen went black but for the text (RG353P 2026-11-23, fskre-*: black in 3 of 3 runs with draws left out,
     // whole with only scanouts skipped). The core's texture rule can't see a read that isn't the RDP's.
     static const char* const kNoFrameSkipGames[] = {"NRE"};
+    // GPU time in the stats line (g_rdpGpuNs): on unless the env already says (N64_GPU_TIME=0 turns it off). The core
+    // reads it once, when parallel-RDP starts, so it is set before the game loads.
+    if (!getenv("N64_GPU_TIME")) setenv("N64_GPU_TIME", "1", 1);
     if (g_netplay && getenv("N64_FRAMESKIP")) { unsetenv("N64_FRAMESKIP"); LOGI("frame skip: off in a netplay room"); }
     else if (idIn(kNoFrameSkipGames) && getenv("N64_FRAMESKIP")) { unsetenv("N64_FRAMESKIP"); LOGI("frame skip: off for this game (it reads its last picture back)"); }
     else if (const char* fs = getenv("N64_FRAMESKIP"))
         LOGI("frame skip: %s", *fs == '2' ? "when behind" : *fs == '1' ? "every other frame" : "off");
+    // Steady picture size (the core's N64_VI_TRIM_STEADY, parallel-RDP's border trim): Resident Evil 2 moves its VI area
+    // a few pixels at every camera cut, and each new area trimmed made the picture grow or shrink and change shape
+    // (player report via Joey 2026-12-02, "odd flicker"; players' logs: about 20 areas within 2%). With it a new area of
+    // about the same size only moves the cut. An explicit N64_VI_TRIM_STEADY wins.
+    static const char* const kSteadyTrimGames[] = {"NRE"};
+    if (idIn(kSteadyTrimGames) && !getenv("N64_VI_TRIM_STEADY")) {
+        setenv("N64_VI_TRIM_STEADY", "1", 1);
+        LOGI("picture size: steady for this game (its border moves at camera cuts)"); }
     // RDP CPU copy on slow GPUs (GpuRules N64_CPU_COPY_GPU, Adreno 610-640; Joey 2026-11-24 "Yes, per game"): for the
     // listed games the core draws a CPU copy of the RDP's work and answers read-backs from it rather than waiting for
     // the GPU. Smart sync only (the answer lives in its page fault path), never in a netplay room, and an explicit
@@ -3130,6 +3306,9 @@ JNIEXPORT jboolean JNICALL JNI(loadGame)(JNIEnv* env, jobject, jstring rom, jstr
     }
     env->ReleaseStringUTFChars(rom, p);
     if (!ok) { LOGE("retro_load_game failed"); return failed(); }
+    // The core copied the ROM (libretro.c retro_load_game): the user's own bytes come back for the save name's hash and
+    // RetroAchievements' hash below, so a cartridge fix changes neither (code review 2026-12-05 of 17073145).
+    for (const auto& u : cartUndo) buf[u.first] = u.second;
 
     g_portsChanged = false;
     applyPorts();

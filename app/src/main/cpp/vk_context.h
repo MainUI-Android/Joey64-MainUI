@@ -148,6 +148,7 @@ private:
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkExtent2D extent_{};
+    VkExtent2D fullExtent_{}; // the window's size; extent_ is smaller only with the dev switch N64_SWAP_SCALE
     std::vector<VkImage> images_;
     // Frames in flight = the core's sync indices. Fixed for the device's lifetime, since the core
     // sizes per-frame resources from the mask: swapchain rebuilds (fast-forward switches to
@@ -156,6 +157,7 @@ private:
     VkCommandBuffer frameCmds_[kSyncFrames] = {};
     VkFence frameFences_[kSyncFrames] = {};
     uint32_t sync_ = 0;
+    int prevPresentSync_ = -1; // the sync index present() last submitted (N64_PRESENT_PREWAIT)
     // Per swapchain image: render-done semaphore (waited on by present).
     std::vector<VkSemaphore> renderDone_;
     // Acquire semaphores rotate independently of the image index.
@@ -284,6 +286,12 @@ private:
     VkFormat cropFormat_ = VK_FORMAT_UNDEFINED;
     bool ensureCropImage(uint32_t w, uint32_t h, VkFormat format);
     void destroyCropImage();
+    // DEV N64_CLEAR_BARS=1 (azahar-rf deep dive idea 7, part 2): an 8x8 black image blitted into the bars around the
+    // picture, instead of clearing the whole swapchain image before every picture.
+    VkImage barsImage_ = VK_NULL_HANDLE;
+    VkDeviceMemory barsMem_ = VK_NULL_HANDLE;
+    bool ensureBarsImage();
+    void clearBars(VkCommandBuffer cmd, VkImage dst, int32_t winW, int32_t winH, int32_t x, int32_t y, int32_t w, int32_t h);
 
     // State handed over by the core for the next video_refresh.
     retro_vulkan_image image_{};

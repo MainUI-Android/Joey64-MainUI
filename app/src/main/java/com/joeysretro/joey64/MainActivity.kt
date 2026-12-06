@@ -662,8 +662,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         val upscale = wantedUpscale()
         val auto = GpuRules.autoDriver(systemFamily, upscale)
         // Every driver Auto tries on this GPU, best first (GpuRules.chain; Joey 2026-11-15)
+        val cpuLse = CpuFeatures.lse()
         val chain = GpuRules.chain(systemFamily, Build.VERSION.SDK_INT, upscale,
-            try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) } catch (e: Exception) { 4096L })
+            try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) } catch (e: Exception) { 4096L }, cpuLse)
+        if (!cpuLse) JLog.i(TAG, "CPU: no LSE atomics (ARMv8.0), drivers that need them are left out")
         // A driver the user added (queue 5k) is "user:<key>"; one that isn't there any more runs as Auto.
         val userPick = com.joeysretro.joey64.video.UserDrivers.byValue(this, video[com.joeysretro.joey64.video.VideoKey.Driver])
         val videoDriver = when (val v = video[com.joeysretro.joey64.video.VideoKey.Driver]) {
@@ -678,6 +680,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         val devicePrefs = getSharedPreferences("device", MODE_PRIVATE)
         val glideOnly = devString("renderer") == "gliden64" || video[com.joeysretro.joey64.video.VideoKey.Renderer] == "gliden64"
         val pickChecked = videoDriver != null && dev == null && devString("driver") == null && !glideOnly
+        // A pick this CPU can't run (GpuRules.Driver.needsLse) is never loaded: it would end the app with SIGILL. Noted
+        // like a failed pick, so Settings marks it and the pop-up says why.
+        val cpuBlocked = pickChecked && GpuRules.Driver.byId(videoDriver)?.let { !GpuRules.runsOnCpu(it, cpuLse) } == true
+        if (cpuBlocked && GpuRules.failedPicks(devicePrefs.getString("driver_failed", null), install)[videoDriver] != GpuRules.CPU)
+            devicePrefs.edit().putString("driver_failed", GpuRules.withFailedPick(devicePrefs.getString("driver_failed", null), install, videoDriver!!, GpuRules.CPU)).commit()
         val pickFailed = if (pickChecked) GpuRules.failedPicks(devicePrefs.getString("driver_failed", null), install)[videoDriver] else null
         val autoInstead = if (pickFailed == null) null else
             GpuRules.Driver.byId(devicePrefs.getString("driver", null))?.takeIf { it.id != videoDriver } ?: auto.value
@@ -772,7 +779,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             val picked = GpuRules.Driver.byId(videoDriver)?.shown ?: userPick?.name ?: videoDriver.orEmpty()
             JLog.w(TAG, "GPU driver $picked picked in Settings: ${GpuRules.failedLabel(pickFailed)} before; using Auto's pick ${autoInstead.shown}")
             val p = InGamePopup("gpupick", InGamePopup.Kind.GpuNote,
-                if (pickFailed == GpuRules.PRDP) "$picked can't run parallel-RDP here" else "$picked didn't load on this GPU",
+                when (pickFailed) { GpuRules.PRDP -> "$picked can't run parallel-RDP here"; GpuRules.CPU -> "$picked needs a newer CPU"; else -> "$picked didn't load on this GPU" },
                 "Using ${autoInstead.shown}, Auto's pick", "Pick another in Settings › Video › GPU driver.", stayMs = 6_000, warn = true)
             overlay?.show(p) ?: earlyPops.add(p)
         }
@@ -1182,6 +1189,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     /** [code]'s game listens through a speech model Joey64 has to offer (not Japan's Pikachu yet), as askMicForVoice. */
     private fun speech(code: String?) = com.joeysretro.joey64.voice.SpeechModels.forCode(code)?.md5 != null
 
+    /**
+     * Only black pictures for [TRIAL_BLACK_MS] of play and as many seconds of the game itself (frames run at its rate),
+     * or for [TRIAL_BLACK_MAX_MS] whatever the speed: a device running the game at a third of full speed (reports 250-261,
+     * Adreno 610/619 on the system driver) had played only about 7 s of it, often still a dark boot or logo, when the
+     * trial called it black (queue 2026-12-01, "count it in emulated frames, not seconds").
+     */
+    private fun blackLongEnough(): Boolean {
+        if (trialRunMs < TRIAL_BLACK_MS) return false
+        if (trialRunMs >= TRIAL_BLACK_MAX_MS) return true
+        val fps = NativeBridge.contentFps().takeIf { it > 1.0 } ?: 60.0
+        return NativeBridge.framesRun() >= TRIAL_BLACK_MS / 1000.0 * fps
+    }
+
     private val trialWatch = object : Runnable {
         override fun run() {
             if (trial == null || isFinishing || quitting) return
@@ -1201,7 +1221,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             val blackDebug = BuildConfig.DEBUG && android.system.Os.getenv("N64_TRIAL_BLACK") != null
             val judged = (p != null && !p.good && p.level < trialChain.size && (!trialTested || blackDebug)) || speedWait
             if (judged && !net && !trialChecking &&
-                ((!drawn && trialRunMs >= TRIAL_NO_FRAME_MS) || trialRunMs >= TRIAL_BLACK_MS)) { if (speedWait) speedNoPicture() else trialNoPicture(); return }
+                ((!drawn && trialRunMs >= TRIAL_NO_FRAME_MS) || blackLongEnough())) { if (speedWait) speedNoPicture() else trialNoPicture(); return }
             if (drawn && !judged && !blackDebug) { trialDrew(); return }
             if (drawn && !trialChecking) {
                 trialChecking = true
@@ -1981,7 +2001,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
                 ?: run { JLog.e(TAG, "ROM $name not found in roms/"); return null }
             if (!RomFiles.isArchive(rom.inputStream().use { i -> ByteArray(4).also { i.read(it) } }))
                 return rom.absolutePath to saveName(rom.name)
-            val inner = rom.inputStream().use { RomFiles.extract(it, romCache) }
+            val inner = RomFiles.extract({ rom.inputStream() }, romCache)
                 ?: run { JLog.e(TAG, "No N64 ROM in $name"); return null }
             JLog.i(TAG, "ROM $inner from archive $name")
             return placeDisk(inner, saveName(rom.name)) to saveName(rom.name)
@@ -2014,10 +2034,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         val out = File(cacheDir, "dd-cart.rom")
         val given = launcherString(EXTRA_DD_CART)
         val inner = when {
-            given != null -> try { contentResolver.openInputStream(Uri.parse(given))?.use { RomFiles.extract(it, out) } } catch (e: Exception) { JLog.e(TAG, "64DD cartridge $given: $e"); null }
+            given != null -> try { RomFiles.extract({ contentResolver.openInputStream(Uri.parse(given)) }, out) } catch (e: Exception) { JLog.e(TAG, "64DD cartridge $given: $e"); null }
             else -> devString("ddcart")?.let { name ->
                 listOfNotNull(getExternalFilesDir(null), filesDir).map { File(it, "roms/$name") }.firstOrNull { it.exists() }
-                    ?.inputStream()?.use { RomFiles.extract(it, out) }
+                    ?.let { f -> RomFiles.extract({ f.inputStream() }, out) }
             }
         } ?: return null
         JLog.i(TAG, "64DD cartridge ${inner.ifEmpty { given ?: "" }}")
@@ -2071,7 +2091,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
      * ROM, or null when it holds no N64 ROM.
      */
     private fun copyToCache(uri: Uri, name: String?): String? =
-        try { contentResolver.openInputStream(uri)?.use { RomFiles.extract(it, romCache, name) } }
+        try { RomFiles.extract({ contentResolver.openInputStream(uri) }, romCache, name) }
         catch (e: Exception) { JLog.e(TAG, "ROM $uri can't be read: ${e.javaClass.simpleName}: ${e.message?.take(120)}"); null }
 
     /** What [prepareGame] got ready off the main thread: the ROM, its save name, a 64DD disk's cartridge, Settings › Saves. */
@@ -2349,6 +2369,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         held?.let { h -> if (!h.ready) { h.whenDrawn { if (destroyed) return@whenDrawn; if (surfaceUp) launchGame(p) else prepared = p }; return } }
         val rom = p.rom; val saveName = p.saveName; val ddCart = p.ddCart
         gameMd5 = p.md5
+        // A start the library didn't make (a frontend such as ES-DE or Daijisho, a file manager): the library never saw
+        // it start, so this play is recorded here when the game screen ends (Joey 2026-12-02: "Frontend launched games
+        // don't show recently played"). Library starts carry EXTRA_MD5 and are recorded by the library (LibraryModel.started).
+        if (launcherString(EXTRA_MD5).isNullOrEmpty() && devString("rom") == null && p.md5 != null)
+            frontendPlay = FrontendPlay(p.md5, System.currentTimeMillis(), android.os.SystemClock.uptimeMillis())
         startRom = rom; startSave = saveName
         NativeBridge.setDdCart(ddCart ?: "")
         NativeBridge.setTransferPak(Array(4) { p.tpak?.get(it)?.first ?: "" }, Array(4) { p.tpak?.get(it)?.second ?: "" })
@@ -2686,6 +2711,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             else statsRenderer.substringAfter("GLideN64 ").removeSuffix("x").trim().toIntOrNull() ?: 1
         val base = org.json.JSONObject().apply {
             put("md5", md5.lowercase())
+            // The version this play ran on: the report says the sender's, so a play sent after an update counted as the
+            // new version (the Conker black plays, 2026-12-05).
+            put("appVersion", com.joeysretro.joey64.launcher.update.AppUpdates.installedVersion(this@MainActivity))
             put("renderer", if (parallel) "parallel" else "gliden64")
             put("scale", scale)
             put("settings", settings)
@@ -4639,6 +4667,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         held?.hide()
         if (mine && started && speed != null) { speedLast = null; speedFlush(false); speed?.ended() }
         if (!mine || isFinishing || quitting || !started) return
+        session?.let { s -> s.background(System.currentTimeMillis()); s.writeOpen() }
         val st = states ?: return
         if (recoveryEveryMs > 0 && !startLoadFailed && !roomPlay) stateHandler.post {
             if (st.saveRecovery()) JLog.i(TAG, "recovery state: written on going to the background")
@@ -4651,6 +4680,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         if (!menuOpen && !hotkeyPaused) NativeBridge.pause(false)
         if (started) { reportGameState(loading = false); requestAudioFocus() }
         if (started && speedTry != null && speedDrew) speed?.again()
+        // Written now, not at the next tick: an end within 5 s of coming back read the old bgSince and was filed as a
+        // background kill with no log excerpt (code review 2026-12-05 of a68a0762).
+        session?.let { s -> s.foreground(); if (started) s.writeOpen() }
         session?.tick(false, NativeBridge.framesRun(), NativeBridge.framesDrawn(), android.os.SystemClock.elapsedRealtime())
         resumed = true
         touch?.setActive(touchActive())
@@ -4680,7 +4712,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
      * session was left open and the next start sent it as Android's "signal" (player reports 157, 170, 171, 186, 187,
      * 2026-11-30: settings and GPU trial restarts shown as problems).
      */
+    /** A play started outside the library ([launchGame]), recorded in the library when the game screen ends. */
+    private data class FrontendPlay(val md5: String, val wall: Long, val uptime: Long)
+    private var frontendPlay: FrontendPlay? = null
+
+    /**
+     * Adds [frontendPlay] to the library (play time, last played, so Recently played and Continue see it), when the
+     * ROM is a library game. Uptime, as the library counts plays: time asleep isn't played. Once per game screen.
+     */
+    private fun recordFrontendPlay() {
+        val fp = frontendPlay ?: return
+        frontendPlay = null
+        val seconds = (android.os.SystemClock.uptimeMillis() - fp.uptime) / 1000
+        if (seconds <= 0) return
+        val app = applicationContext
+        gameIo.execute {
+            try {
+                val db = com.joeysretro.joey64.launcher.data.LibraryDb.get(app)
+                val id = db.gameIdByMd5(fp.md5)
+                if (id == null) JLog.i(TAG, "play from outside the library: not a library game, not recorded")
+                else { db.recordPlay(id, fp.wall, seconds); JLog.i(TAG, "play from outside the library: game $id, $seconds s recorded") }
+            } catch (e: Exception) { JLog.w(TAG, "play from outside the library: not recorded ($e)") }
+        }
+    }
+
     private fun endSession() {
+        recordFrontendPlay()
         session?.let { s ->
             netStats.json()?.let { s.put("netplay", it) }
             if (netNames.isNotEmpty()) s.put("maskNames", org.json.JSONArray(netNames.values.toList()))
@@ -4916,6 +4973,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         private const val SPEED_FLUSH_MS = 30_000L
         private const val TRIAL_NO_FRAME_MS = 10_000L
         private const val TRIAL_BLACK_MS = 20_000L
+        private const val TRIAL_BLACK_MAX_MS = 60_000L
         /** How long the card says which driver comes next before the game screen restarts. */
         private const val TRIAL_CARD_MS = 1_500L
         private const val NET_POLL_MS = 250L

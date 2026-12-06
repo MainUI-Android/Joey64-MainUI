@@ -49,6 +49,25 @@ test("an older app's session, without the details, is taken", () => {
   assert.equal(r.events[0].picked_by, null);
   assert.equal(r.events[0].work_ms, null);
   assert.equal(r.events[0].driver_id, null);
+  assert.equal(r.events[0].app_version, null);
+  assert.equal(r.events[0].bg_seconds, null);
+});
+
+test("a session ended in the background keeps how long it had been there", () => {
+  const b = good();
+  b.events[0].ended = "killed";
+  b.events[0].bgSeconds = 7200;
+  assert.equal(validate(b).events[0].bg_seconds, 7200);
+  b.events[0].bgSeconds = -1;
+  assert.throws(() => validate(b), Invalid);
+});
+
+test("a session keeps the app version it was played on", () => {
+  const b = good();
+  b.events[0].appVersion = "0.2.11";
+  assert.equal(validate(b).events[0].app_version, "0.2.11");
+  b.events[0].appVersion = "x".repeat(33);
+  assert.throws(() => validate(b), Invalid);
 });
 
 test("fields a report has no business carrying are dropped", () => {
@@ -125,9 +144,12 @@ test("an import keeps its counts and nothing else; a wrong source, layout or cou
   const imp = (x) => good([{ type: "import", source: "fz", layout: "mixed", games: 3, inLibrary: 2, savesFound: 2, statesFound: 5, ...x }]);
   const e = validate(imp({ folder: "GameData/Kirby64 (U)" })).events[0];
   assert.deepEqual(e, { type: "import", source: "fz", layout: "mixed", games: 3, in_library: 2, saves_found: 2, states_found: 5,
-    saves_copied: null, states_copied: null, already: null, replaced: null, kept: null, failed: null, unmatched: null });
+    saves_copied: null, states_copied: null, already: null, replaced: null, kept: null, failed: null, unmatched: null, failed_why: null });
   assert.equal(validate(imp({ source: "retroarch", layout: null })).events[0].layout, null);
-  for (const x of [{ source: "dolphin" }, { source: undefined }, { layout: "GameData" }, { games: -1 }, { kept: 1.5 }, { failed: "2" }])
+  assert.equal(validate(imp({ failed: 3, failedWhy: ["state: state not readable x2", "save: write failed"] })).events[0].failed_why,
+    "state: state not readable x2; save: write failed");
+  for (const x of [{ source: "dolphin" }, { source: undefined }, { layout: "GameData" }, { games: -1 }, { kept: 1.5 }, { failed: "2" },
+    { failedWhy: "x" }, { failedWhy: [1] }, { failedWhy: Array(9).fill("x") }, { failedWhy: ["x".repeat(61)] }])
     assert.throws(() => validate(imp(x)), Invalid);
 });
 
