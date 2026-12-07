@@ -203,6 +203,8 @@ void vruAttach(void* coreHandle, const char* systemDir);
 void vruDetach();
 int vruMicAsks();
 void vruGameLoading();
+std::string vruStateWords();
+void vruStateLoaded(const uint8_t* data, size_t size);
 
 namespace {
 
@@ -241,7 +243,7 @@ static unsigned (*g_rdpWaits)() = nullptr;
 // Nanoseconds the core has waited for the GPU so far (joey64_rdp_wait_ns; null on an older core), for the stats line.
 static uint64_t (*g_rdpWaitNs)() = nullptr;
 // The GPU's own time on the RDP's render passes so far (joey64_rdp_gpu_ns, counted while N64_GPU_TIME=1, which the
-// host sets for every play unless the env says 0; null on an older core). Low-end work 2026-12-05: the stats line says
+// host sets where the driver has hostQueryReset unless the env says otherwise, audit 0.2.13 S4; null on an older core). Low-end work 2026-12-05: the stats line says
 // how long the GPU took to draw a frame, so a player's log tells a GPU-bound device (Mali-G52, Adreno 610: one 24 ms
 // read-back wait a frame) from a CPU-bound one. 0 where the driver lacks hostQueryReset (Vulkan 1.1 Malis, PowerVR).
 static uint64_t (*g_rdpGpuNs)() = nullptr;
@@ -325,6 +327,15 @@ static void runCoreFrame() {
     if (hangAt > 0 && ++frames == hangAt) { LOGE("hang test: the core stops in this frame for good"); for (volatile unsigned x = 0;; x++) {} }
     core.run();
     g_runSince = 0;
+    // Dev (2026-12-06, texture pack check layer 2): N64_PAUSE_AT=<frame> pauses after that many frames from boot, the
+    // picture left on screen, so GLideN64 and parallel-RDP can be screenshotted at the same emulated frame (with
+    // N64_PRESS_SCRIPT for presses on fixed frames).
+    static const long pauseAt = getenv("N64_PAUSE_AT") ? atol(getenv("N64_PAUSE_AT")) : 0;
+    static long runs = 0;
+    if (pauseAt > 0 && !g_paused && ++runs >= pauseAt) {
+        static bool done = false;
+        if (!done) { done = true; g_paused = true; LOGI("pause at frame %ld (N64_PAUSE_AT)", pauseAt); }
+    }
 }
 // Frame advance (the hotkey): frames still to run while paused, one per press.
 std::atomic<int> g_stepFrames{0};
@@ -619,6 +630,20 @@ std::atomic<float> g_sessHeadroomMax{-1};
 std::chrono::steady_clock::time_point g_loadStart;   // loadGame's start, for the time to the first frame
 std::atomic<double> g_firstFrameMs{-1};
 std::atomic<int> g_sessInterpreter{-1};             // the CPU core loadGame chose: 1 interpreter, 0 dynarec
+int g_sessStatWindows = 0;                          // stats windows since the load (the first two aren't counted)
+
+// Every game starts its numbers at nothing. A quit to the library keeps the process (only a switch, a restart or a stuck
+// core starts a fresh one), and these were never reset: each later game in the process reported the totals of every game
+// before it (report 1326, RP5, Pokemon Stadium 2: 22072, 22074, 22078, 22148 underruns in four sessions of 112-950 s,
+// the one bad play's 22 thousand carried along; its plays from a restart had 0).
+void resetSessionStats() {
+    for (auto& b : g_sessFrameHist) b.store(0, std::memory_order_relaxed);
+    g_sessSlowFrames = 0;
+    g_sessUnderruns = 0; g_sessLatWindows = 0; g_sessThermalMax = -1; g_sessGovernorDrops = 0;
+    g_sessLatSum = 0; g_sessLatMax = 0; g_sessHeadroomMax = -1;
+    g_firstFrameMs = -1;
+    g_sessStatWindows = 0;
+}
 
 // Tester logs (Joey 2026-11-14): the stats window's frames over 33 ms with when they came (seconds since the game
 // started loading) and how long they took, the first kSlowList of them, so a dip in a session log can be put next to
@@ -1162,12 +1187,11 @@ void logStats() {
     Thermal::update();
     // Reports: underruns and lag from the third window on. The first 10 s are the boot and the audio buffer
     // settling (Super Mario 64 on the Thor 2026-11-08: 89 + 40 underruns and a 486 ms lag max, then none).
-    static int windows = 0;
     // Only windows at the game's own speed: fast-forward drops sound by design, and rewind / slow motion empty the ring
     // (refill), so their underruns aren't the player's crackle (player reports 161 + 176, 2026-11-30, Star Fox 64:
     // 1331 underruns in one fast-forward window, 0 in every normal one; the session read as crackling at full speed).
     const bool normalSpeed = !g_fastForward && refill == 0 && g_statRuns / secs <= 1.05 * g_av.timing.fps;
-    const bool settled = ++windows > 2 && normalSpeed;
+    const bool settled = ++g_sessStatWindows > 2 && normalSpeed;
     if (settled) g_sessUnderruns += underruns;
     if (settled && lat[0]) {
         g_sessLatSum = g_sessLatSum.load() + latMean; ++g_sessLatWindows;
@@ -1447,6 +1471,7 @@ struct StateRequest {
     unsigned w = 0, h = 0;
     std::vector<uint8_t> data;   // filled by a save, read by a load
     std::vector<uint8_t> achv;   // the achievements' progress with it (RetroArch's ACHV block)
+    std::vector<uint8_t> vru;    // the VRU game's word list with it (Joey64's "VRU " block; empty for other games)
     bool done = false, ok = false;
 };
 std::mutex g_stateMutex;
@@ -1492,7 +1517,11 @@ void serveStateRequest(bool ready, bool failEarly) {
         r->data.resize(n);
         r->ok = n > 0 && core.serialize(r->data.data(), n);
         if (!r->ok) r->data.clear();
-        else Cheevos::captureProgress(r->achv);
+        else {
+            Cheevos::captureProgress(r->achv);
+            const std::string w = vruStateWords();
+            r->vru.assign(w.begin(), w.end());
+        }
     } else if (Cheevos::hardcore()) {
         // RetroAchievements Hardcore: no state loads (the app turns them away first; a start from a state plays Casual).
         r->ok = false;
@@ -1509,6 +1538,7 @@ void serveStateRequest(bool ready, bool failEarly) {
         r->ok = core.unserialize(r->data.data(), r->data.size());
         // Achievements carry on from the progress saved with the state, or start over without one.
         if (r->ok) Cheevos::stateLoaded(r->achv.data(), r->achv.size());
+        if (r->ok && !r->vru.empty()) vruStateLoaded(r->vru.data(), r->vru.size());
         if (r->ok) g_rewind.clear(); // rewind starts over from the loaded moment
     }
     if (ready)
@@ -1830,7 +1860,7 @@ void runLoop() {
         s.frame = frame;
         rbMarkFn(s.np);
         size_t n = core.serialize_size();
-        s.st.resize(n);
+        sizeState(s.st, n);
         g_rbState = true;
         s.ok = n > 0 && core.serialize(s.st.data(), n);
         g_rbState = false;
@@ -1864,7 +1894,26 @@ void runLoop() {
     int ffShort = 0, ffWinFrames = 0;
     // A step down is judged once its settling second is over: [ffHoldsBefore] what the level before held.
     double ffHoldsBefore = 0; bool ffJudgeStep = false, ffStepsOff = false;
+    // ... and [ffReachedBefore] the speed it really reached. A GPU-bound level is held back by the GPU, not the frame
+    // work, so a step judged by the work alone looked "no faster" and went back up (Odin 2 Portal SM64 4x, 2026-12-06:
+    // 4x reached 1.7x, 2x reached 4.00x when kept, but was sent back to 4x in 3 of 4 tries).
+    double ffReachedBefore = 0;
+    // Windows the judging waited because the lower level reached less than the level before: it is still compiling
+    // pipelines after the rebuild (a first 2x: reached 1.03x against 4x's 1.74x, then 4.00x once settled).
+    int ffJudgeWaits = 0;
+    // ... and windows it waited while the core's pipelines were compiling (a compile running, or one finished since
+    // the last window): with an empty cache the lower level keeps climbing while they finish (Odin 3 Portal 2026-12-07,
+    // ql25c-o3p: 2x reached 1.00, 1.10, 1.21, 1.33x and was judged "no faster" against 4x's 1.30x, then 4x ran with 222
+    // of 889 frames late). Up to 12 (6 s); [ffCompSeen] the counter at the last window.
+    int ffCompileWaits = 0; uint64_t ffCompSeen = 0;
     int ffLate = 0, ffFrames = 0;
+    // Late frames in the 0.5 s window, and a level kept by "no faster": [ffKeptAt] when, [ffKeptLate]/[ffKeptFrames]
+    // the counts then, [ffRetries] how often it tried again this fast-forward (2 at most). A judgment made while a cold
+    // cache was still building kept 4x for the rest of a long press with 19-25% of frames late, where 2x ran with none
+    // (Odin 3 Portal 2026-12-07, ql25d-o3p); now a window with over 10% late counts as one that can't hold, and a kept
+    // level still that late 5 s on tries the step down again.
+    int ffWinLate = 0, ffKeptLate = 0, ffKeptFrames = 0, ffRetries = 0;
+    std::chrono::steady_clock::time_point ffKeptAt{};
     int rewindTick = 0;
     bool rewindStepped = false;
     if (!g_vulkan) g_egl.makeCurrent();
@@ -1874,6 +1923,9 @@ void runLoop() {
         if (g_vulkan && g_vk.lost()) {
             if (!g_gpuLost.exchange(true)) { flushSave(); g_coreShutDown = true; LOGE("the GPU stopped answering: save RAM written, the game stops"); }
             serveStateRequest(false, true);
+            // Waiting isn't a frame (audit 0.2.13 M5: the start-up window stayed open here and logged a false "HANG
+            // while starting" every 5 s); the same in the two waits below.
+            hitch::unmeasured();
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             continue;
         }
@@ -1887,6 +1939,7 @@ void runLoop() {
             // whole 500 ms for a thread that no longer passed the frame loop's surface step).
             applySurfaceIfChanged();
             serveStateRequest(false, true);
+            hitch::unmeasured();
             std::unique_lock<std::mutex> lk(g_pauseMutex);
             g_pauseCv.wait_for(lk, std::chrono::milliseconds(50), [] { return !g_running || g_surfaceChanged || g_statePending; });
             continue;
@@ -1941,7 +1994,7 @@ void runLoop() {
         if (devenv::queued()) devenv::applyQueued(); // debug ENV broadcast
         applySurfaceIfChanged();
         bool hasWindow = g_vulkan ? g_vk.hasWindow() : g_egl.hasWindow();
-        if (!hasWindow) { retrySwapchainIfDue(); std::this_thread::sleep_for(std::chrono::milliseconds(16)); continue; }
+        if (!hasWindow) { hitch::unmeasured(); retrySwapchainIfDue(); std::this_thread::sleep_for(std::chrono::milliseconds(16)); continue; }
         if (g_bench && !benchApplied) {
             benchApplied = true;
             if (g_vulkan) g_vk.setUnthrottled(true);
@@ -2034,7 +2087,8 @@ void runLoop() {
             ffNext = std::chrono::steady_clock::now();
             // each fast-forward starts again from the chosen speed (even pacing, below)
             ffWorkEma = 0; ffPace = 0; ffLate = 0; ffFrames = 0; ffShort = 0; ffWinFrames = 0;
-            ffHoldsBefore = 0; ffJudgeStep = false; ffStepsOff = false;
+            ffHoldsBefore = 0; ffJudgeStep = false; ffStepsOff = false; ffReachedBefore = 0; ffJudgeWaits = 0; ffCompileWaits = 0;
+            ffWinLate = 0; ffRetries = 0;
             ffLastWake = ffStepAt = ffLogAt = ffNext;
         }
         if (ff) {
@@ -2052,7 +2106,7 @@ void runLoop() {
             const double work = std::chrono::duration<double, std::milli>(now - lastWake).count();
             const double slotMs = 1e3 / (g_av.timing.fps * pace);
             if (frames > 0 && work < 250) workEma = workEma > 0 ? workEma * 0.9 + work * 0.1 : work;
-            if (frames > 0 && work > slotMs * 1.5) late++;
+            if (frames > 0 && work > slotMs * 1.5) { late++; ffWinLate++; }
             frames++; ffWinFrames++;
             if (!even) pace = want;
             else if (now - stepAt >= std::chrono::milliseconds(500) && workEma > 0) {
@@ -2060,21 +2114,43 @@ void runLoop() {
                 // (Perfect Dark at 2x on the Odin 2 Portal, 2026-11-14: work 3.1 ms, paced 2.9x of 4x) hold it back.
                 const double winS = std::chrono::duration<double>(now - stepAt).count();
                 const double reached = ffWinFrames / (winS * g_av.timing.fps);
-                ffWinFrames = 0;
+                const bool winLate = ffWinFrames >= 8 && ffWinLate * 10 > ffWinFrames;
+                ffWinFrames = 0; ffWinLate = 0;
                 stepAt = now;
                 const double holds = 1e3 / (g_av.timing.fps * workEma);
                 pace = std::max(1.0, std::min({want, holds * 0.9, pace * 1.1}));
                 // Step the resolution down one level after 1 s that can't hold, or doesn't reach, 90% of the chosen
                 // speed; it goes on down to 1x while that lasts.
-                ffShort = (holds < want * 0.9 || reached < want * 0.9) ? ffShort + 1 : 0;
+                ffShort = (holds < want * 0.9 || reached < want * 0.9 || winLate) ? ffShort + 1 : 0;
+                if (ffStepsOff && ffRetries < 2 && now - ffKeptAt >= std::chrono::seconds(5)) {
+                    const int lt = late - ffKeptLate, fr = frames - ffKeptFrames;
+                    if (fr >= 30 && lt * 10 > fr) {
+                        ffStepsOff = false; ffRetries++; ffShort = 0;
+                        LOGI("fast-forward: %s still late (%d of %d frames in 5 s): trying the step down again", g_optionOverrides[kUpscaleKey].c_str(), lt, fr);
+                    } else { ffKeptAt = now; ffKeptLate = late; ffKeptFrames = frames; }
+                }
                 // The last step down, once settled: less than 10% more speed held means the GPU wasn't what held it
                 // back, so it goes back up and stays there for this fast-forward.
-                if (ffJudgeStep && ffShort >= 0) {
-                    ffJudgeStep = false;
-                    if (holds < ffHoldsBefore * 1.1) { ffStepUp(); ffStepsOff = true; ffShort = -2; workEma = 0; pace = want; }
+                const uint64_t comp = g_rdpCompiling ? g_rdpCompiling() : 0;
+                const bool compiling = g_rdpCompiling && ((comp & 0xffff) != 0 || (comp >> 16) != (ffCompSeen >> 16));
+                ffCompSeen = comp;
+                if (ffJudgeStep && ffShort >= 0 && compiling && ffCompileWaits < 12) {
+                    ffCompileWaits++; ffShort = -1; workEma = 0;
+                    LOGI("fast-forward: %s reached %.2fx while pipelines compile: judged in 0.5 s", g_optionOverrides[kUpscaleKey].c_str(), reached);
+                } else if (ffJudgeStep && ffShort >= 0 && reached < ffReachedBefore && ffJudgeWaits < 4) {
+                    ffJudgeWaits++; ffShort = -1; workEma = 0;
+                    LOGI("fast-forward: %s reached %.2fx, less than %.2fx before: still settling, judged in 0.5 s", g_optionOverrides[kUpscaleKey].c_str(), reached, ffReachedBefore);
+                } else if (ffJudgeStep && ffShort >= 0) {
+                    ffJudgeStep = false; ffJudgeWaits = 0; ffCompileWaits = 0;
+                    LOGI("fast-forward: step judged: work holds %.2fx -> %.2fx, reached %.2fx -> %.2fx", ffHoldsBefore, holds, ffReachedBefore, reached);
+                    // Back up only when neither the work nor the speed reached got 10% better.
+                    if (holds < ffHoldsBefore * 1.1 && reached < ffReachedBefore * 1.1) {
+                        ffStepUp(); ffStepsOff = true; ffShort = -2; workEma = 0; pace = want;
+                        ffKeptAt = now; ffKeptLate = late; ffKeptFrames = frames;
+                    }
                 }
                 if (!ffStepsOff && ffShort >= 2 && ffStepDown()) {
-                    ffHoldsBefore = holds; ffJudgeStep = true;
+                    ffHoldsBefore = holds; ffReachedBefore = reached; ffJudgeStep = true; ffCompileWaits = 0;
                     ffShort = -2; // the renderer rebuilds: give the new level 1 s more before judging it
                     workEma = 0; pace = want; // not 0: this frame's sleep divides by it (review 2026-11-15)
                 }
@@ -2167,6 +2243,23 @@ void runLoop() {
                      aw, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count(), g_audio.fillMs());
             }
         }
+        // Dev (2026-12-06, queue 60 Hz lag ideas (b) / (4), DuckStation's pre-frame sleep): N64_FRAME_DELAY=<ms> sleeps
+        // that long after the frame's pacing and before it runs, so the game reads its input later and the picture still
+        // makes its slot; "auto" sleeps the refresh less the slowest of the last 60 frames' work less 3 ms (never more than
+        // 60% of the refresh). Off when unset; Vulkan, normal speed only. Not counted as the frame's work.
+        static DevEnv eDelay("N64_FRAME_DELAY");
+        static double delayWork[60] = {};
+        static int delayAt = 0;
+        const bool delayOn = g_vulkan && eDelay.get() && *eDelay.get() && !ff && !g_bench && !g_paused && !rewinding &&
+                             !slow && !catchUp;
+        auto frameDelayMs = [&]() -> double {
+            const char *v = eDelay.get();
+            if (strcmp(v, "auto") != 0) return std::clamp(atof(v), 0.0, 30.0);
+            const double period = g_vk.refreshNs() > 0 ? g_vk.refreshNs() / 1e6 : 1e3 / g_av.timing.fps;
+            double worst = 0;
+            for (double w : delayWork) worst = std::max(worst, w);
+            return std::clamp(period - worst - 3.0, 0.0, period * 0.6);
+        };
         // One retro_run, shown or not; the frame's time (acquire + run + present), or < 0 when the swapchain was rebuilt.
         auto runOne = [&](bool showIt) -> double {
             if (g_vulkan) {
@@ -2175,6 +2268,20 @@ void runLoop() {
                     hitch::unmeasured();
                     g_vk.takePacedMs(); // its pacing sleep isn't the next frame's
                     return -1;
+                }
+                double delayedMs = 0;
+                if (delayOn && showIt) {
+                    const double d = frameDelayMs();
+                    if (d > 0.05) {
+                        auto ds = std::chrono::steady_clock::now();
+                        { hitch::Span span(hitch::PACE); std::this_thread::sleep_for(std::chrono::microseconds((long long)(d * 1000))); }
+                        delayedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ds).count();
+                    }
+                    static int64_t delayLogAt = 0;
+                    if (steadyMs() - delayLogAt >= 5000) {
+                        delayLogAt = steadyMs();
+                        LOGI("frame delay: %.1f ms before the frame (N64_FRAME_DELAY=%s)", delayedMs, eDelay.get());
+                    }
                 }
                 auto t1 = std::chrono::steady_clock::now();
                 const int presentsBefore = g_statPresents;
@@ -2242,7 +2349,8 @@ void runLoop() {
                 auto t2 = std::chrono::steady_clock::now();
                 g_statRunMs += std::chrono::duration<double, std::milli>(t2 - t1).count();
                 // Timed pacing sleeps in beginFrame: that wait isn't the frame's work (the graph, Frame, slow frames, workTotals).
-                double frameMs = std::chrono::duration<double, std::milli>(t2 - t0).count() - g_vk.takePacedMs();
+                double frameMs = std::chrono::duration<double, std::milli>(t2 - t0).count() - g_vk.takePacedMs() - delayedMs;
+                if (delayOn) { delayWork[delayAt] = std::max(frameMs, 0.0); delayAt = (delayAt + 1) % 60; }
                 return frameMs > 0 ? frameMs : 0.01;
             }
             auto t0 = std::chrono::steady_clock::now();
@@ -2416,7 +2524,7 @@ void runLoop() {
             if (ms < 0) continue;
             auto s0 = clk::now();
             size_t n = core.serialize_size();
-            raState.resize(n);
+            sizeState(raState, n);
             g_raState = true;
             bool saved = n > 0 && core.serialize(raState.data(), n);
             g_raState = false;
@@ -2515,7 +2623,7 @@ void runLoop() {
         if (stateWait > 0 && --stateWait == 0) {
             std::vector<char> s;
             if (FILE* f = fopen(statePath, "rb")) {
-                fseek(f, 0, SEEK_END); s.resize(ftell(f)); fseek(f, 0, SEEK_SET);
+                fseek(f, 0, SEEK_END); sizeState(s, (size_t)ftell(f)); fseek(f, 0, SEEK_SET);
                 s.resize(fread(s.data(), 1, s.size(), f)); fclose(f);
             }
             bool ok = !s.empty() && core.unserialize(s.data(), s.size());
@@ -3138,6 +3246,7 @@ JNIEXPORT void JNICALL JNI(setTransferPak)(JNIEnv* env, jobject, jobjectArray ro
 }
 
 JNIEXPORT jboolean JNICALL JNI(loadGame)(JNIEnv* env, jobject, jstring rom, jstring saveName) {
+    resetSessionStats();
     g_loadStart = std::chrono::steady_clock::now();
     vruGameLoading();   // Hey You, Pikachu!'s speech model, off this thread
     g_coreShutDown = false;
@@ -3239,9 +3348,22 @@ JNIEXPORT jboolean JNICALL JNI(loadGame)(JNIEnv* env, jobject, jstring rom, jstr
     // so the screen went black but for the text (RG353P 2026-11-23, fskre-*: black in 3 of 3 runs with draws left out,
     // whole with only scanouts skipped). The core's texture rule can't see a read that isn't the RDP's.
     static const char* const kNoFrameSkipGames[] = {"NRE"};
-    // GPU time in the stats line (g_rdpGpuNs): on unless the env already says (N64_GPU_TIME=0 turns it off). The core
-    // reads it once, when parallel-RDP starts, so it is set before the game loads.
-    if (!getenv("N64_GPU_TIME")) setenv("N64_GPU_TIME", "1", 1);
+    // GPU time in the stats line (g_rdpGpuNs): on where the driver has hostQueryReset (Vulkan 1.2 core or
+    // VK_EXT_host_query_reset, from the probe), unless the env already says (N64_GPU_TIME=1 or 0 wins). Audit 0.2.13 S4:
+    // without hostQueryReset the core resets its timestamp queries inside the command buffers, a path barely run, so
+    // there (older Malis, PowerVR) it stays off and the stats line has no "GPU drew" part. The core reads it once, when
+    // parallel-RDP starts, so it is set before the game loads; one we set for an earlier game in this process is
+    // decided again.
+    {
+        static bool gpuTimeOurs = false;
+        if (gpuTimeOurs) { unsetenv("N64_GPU_TIME"); gpuTimeOurs = false; }
+        if (!getenv("N64_GPU_TIME")) {
+            const int reset = VkContext::hostQueryReset();
+            if (reset == 1) { setenv("N64_GPU_TIME", "1", 1); gpuTimeOurs = true; }
+            LOGI("GPU time: %s", reset == 1 ? "on (the driver has hostQueryReset)"
+                                 : reset == 0 ? "off (the driver has no hostQueryReset)" : "off (no Vulkan probe)");
+        }
+    }
     if (g_netplay && getenv("N64_FRAMESKIP")) { unsetenv("N64_FRAMESKIP"); LOGI("frame skip: off in a netplay room"); }
     else if (idIn(kNoFrameSkipGames) && getenv("N64_FRAMESKIP")) { unsetenv("N64_FRAMESKIP"); LOGI("frame skip: off for this game (it reads its last picture back)"); }
     else if (const char* fs = getenv("N64_FRAMESKIP"))
@@ -3396,6 +3518,11 @@ JNIEXPORT jint JNICALL JNI(vruMicAsks)(JNIEnv*, jobject) {
 
 JNIEXPORT jlong JNICALL JNI(coreCompiling)(JNIEnv*, jobject) {
     return g_rdpCompiling ? (jlong)g_rdpCompiling() : -1;
+}
+
+// Vulkan: failed swapchain creates in a row (0 once one is made, and on GLES).
+JNIEXPORT jint JNICALL JNI(swapchainFails)(JNIEnv*, jobject) {
+    return g_vulkan ? (jint)g_vk.swapchainFails() : 0;
 }
 
 // Paused: draws the last picture again with the display settings as they are now. Does nothing if running.
@@ -3737,14 +3864,18 @@ JNIEXPORT jboolean JNICALL JNI(stop)(JNIEnv*, jobject) {
 
 // The achievements' progress taken with this thread's last saveState (stateProgress hands it over).
 thread_local std::vector<uint8_t> t_stateProgress;
+// The VRU game's word list taken with this thread's last saveState (stateVru hands it over).
+thread_local std::vector<uint8_t> t_stateVru;
 
 // The core's state between frames (paused or not), or null if it couldn't be taken in [timeoutMs].
 JNIEXPORT jbyteArray JNICALL JNI(saveState)(JNIEnv* env, jobject, jint timeoutMs) {
     StateRequest req;
     req.save = true;
     t_stateProgress.clear();
+    t_stateVru.clear();
     if (!runStateRequest(req, timeoutMs) || !req.ok) return nullptr;
     t_stateProgress.swap(req.achv);
+    t_stateVru.swap(req.vru);
     jbyteArray out = env->NewByteArray((jsize)req.data.size());
     if (out) env->SetByteArrayRegion(out, 0, (jsize)req.data.size(), reinterpret_cast<const jbyte*>(req.data.data()));
     return out;
@@ -3784,17 +3915,30 @@ JNIEXPORT jbyteArray JNICALL JNI(stateProgress)(JNIEnv* env, jobject) {
     return out;
 }
 
-JNIEXPORT jboolean JNICALL JNI(loadState)(JNIEnv* env, jobject, jbyteArray data, jbyteArray achv, jint timeoutMs) {
+JNIEXPORT jbyteArray JNICALL JNI(stateVru)(JNIEnv* env, jobject) {
+    if (t_stateVru.empty()) return nullptr;
+    jbyteArray out = env->NewByteArray((jsize)t_stateVru.size());
+    if (out) env->SetByteArrayRegion(out, 0, (jsize)t_stateVru.size(), reinterpret_cast<const jbyte*>(t_stateVru.data()));
+    t_stateVru.clear();
+    return out;
+}
+
+JNIEXPORT jboolean JNICALL JNI(loadState)(JNIEnv* env, jobject, jbyteArray data, jbyteArray achv, jbyteArray vru, jint timeoutMs) {
     if (g_netplay) { LOGI("netplay: state load refused"); return JNI_FALSE; }
     StateRequest req;
     req.save = false;
     jsize n = env->GetArrayLength(data);
-    req.data.resize((size_t)n);
+    sizeState(req.data, (size_t)n);
     env->GetByteArrayRegion(data, 0, n, reinterpret_cast<jbyte*>(req.data.data()));
     if (achv) {
         jsize a = env->GetArrayLength(achv);
         req.achv.resize((size_t)a);
         env->GetByteArrayRegion(achv, 0, a, reinterpret_cast<jbyte*>(req.achv.data()));
+    }
+    if (vru) {
+        jsize a = env->GetArrayLength(vru);
+        req.vru.resize((size_t)a);
+        env->GetByteArrayRegion(vru, 0, a, reinterpret_cast<jbyte*>(req.vru.data()));
     }
     return runStateRequest(req, timeoutMs) && req.ok ? JNI_TRUE : JNI_FALSE;
 }

@@ -6,6 +6,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SlangTest {
+    @org.junit.Test
+    fun nativeWhenTheFirstPassTakesTheSource() {
+        val files = mapOf(
+            "crt/crt-geom.slangp" to "shaders = 1\nshader0 = shaders/crt-geom.slang\n",
+            "crt/two-pass.slangp" to "shaders = \"2\"\nshader0 = a.slang\nshader1 = b.slang\n",
+            "crt/royal.slangp" to "shaders = 2\nshader0 = a.slang\nscale_type0 = source\nscale0 = 1.0\nshader1 = b.slang\n",
+            "fx/sharpen.slangp" to "shaders = 1\nshader0 = sharpen.slang\nscale_type0 = viewport\n",
+            "fx/abs.slangp" to "shader0 = x.slang\nscale_type_x0 = \"absolute\"\n",
+            "mine/saved.slangp" to "#reference \"../crt/royal.slangp\"\nparam = 0.5\n",
+            "mine/override.slangp" to "#reference \"../crt/royal.slangp\"\nscale_type0 = viewport\n")
+        fun native(p: String) = Slang.wantsNative(Slang.presetValues(p, { files[it] }))
+        // No scale: the last pass draws at the screen's size (0.2.13 audit S7), so one pass keeps the upscale and
+        // only a chain's first pass takes the source
+        org.junit.Assert.assertFalse("one pass, no scale: viewport", native("crt/crt-geom.slangp"))
+        org.junit.Assert.assertTrue("two passes, no scale: source", native("crt/two-pass.slangp"))
+        org.junit.Assert.assertTrue(native("crt/royal.slangp"))
+        org.junit.Assert.assertFalse(native("fx/sharpen.slangp"))
+        org.junit.Assert.assertFalse(native("fx/abs.slangp"))
+        org.junit.Assert.assertTrue("through #reference", native("mine/saved.slangp"))
+        org.junit.Assert.assertFalse("its own line wins", native("mine/override.slangp"))
+        org.junit.Assert.assertFalse("missing file", native("nope.slangp"))
+    }
+
     @Test fun pathsResolveInsideThePickedFolder() {
         assertEquals("crt/shaders/a.slang", Slang.resolve("crt", "shaders/a.slang"))
         assertEquals("include/gamma.h", Slang.resolve("crt/shaders/royale", "../../../include/gamma.h"))
@@ -91,6 +114,27 @@ class SlangTest {
         assertEquals("g", p.copy(description = " ").label)
     }
 
+    @Test fun aReferencedPresetsTextureOverrideIsCopied() {
+        // Shader audit 2026-12-06 (6a): RetroArch's saved preset overrides SamplerLUT1 without a textures line.
+        val refs = Slang.presetRefs("#reference \"../crt/crt-royal.slangp\"\nSamplerLUT1 = \"../crt/shaders/crt-royal/TileableLinearApertureGrille15Wide8And5d5Spacing.png\"\nbloom_approx_filter = \"1.000000\"\n")
+        assertEquals(listOf("../crt/crt-royal.slangp", "../crt/shaders/crt-royal/TileableLinearApertureGrille15Wide8And5d5Spacing.png"), refs)
+    }
+
+    @Test fun copiedPresetPathsGetForwardSlashes() {
+        val bs = "BS"
+        val text = "#reference \"..BScrtBScrt-geom.slangp\"\nshader0 = shadersBSa.slang\nmask = \"xBSy.png\"\nparam = \"1.0\"".replace(bs, "\\")
+        assertEquals("#reference \"../crt/crt-geom.slangp\"\nshader0 = shaders/a.slang\nmask = \"x/y.png\"\nparam = \"1.0\"", Slang.forwardSlashes(text))
+        assertEquals("shader0 = a.slang", Slang.forwardSlashes("shader0 = a.slang"))
+    }
+
+    @Test fun aBackwardsRangeDoesNotStep() {
+        // Shader audit 2026-12-06 (5): min > max used to throw in coerceIn.
+        val p = Slang.Param("x", "X", 1f, 2f, 0f, 0.1f)
+        assertEquals(1f, p.stepped(1f, 1), 0f)
+        assertEquals(1f, p.stepped(1f, -1), 0f)
+        assertEquals(3f, Slang.Param("y", "Y", 3f, 3f, 3f, 0.5f).stepped(3f, 1), 0f)
+    }
+
     @Test fun hostParamsParse() {
         val (ps, err) = Slang.parseParams(arrayOf("a", "A", "1", "0", "2", "0.5", "b", "", "0", "0", "1", "1"))
         assertNull(err)
@@ -102,9 +146,9 @@ class SlangTest {
     }
 
     @Test fun plainErrors() {
-        assertTrue(Slang.plainError("could not find file \"../include/gamma.h\"").startsWith("A file it uses is missing"))
-        assertTrue(Slang.plainError("not in the picked folder: x").startsWith("A file it uses is missing"))
-        assertEquals("librashader couldn't load it.", Slang.plainError("something odd"))
+        assertTrue(Slang.plainError(com.joeysretro.joey64.TestWords, "could not find file \"../include/gamma.h\"").startsWith("A file it uses is missing"))
+        assertTrue(Slang.plainError(com.joeysretro.joey64.TestWords, "not in the picked folder: x").startsWith("A file it uses is missing"))
+        assertEquals("librashader couldn't load it.", Slang.plainError(com.joeysretro.joey64.TestWords, "something odd"))
     }
 
     @Test fun shaderRowAndPresetsKnowSlang() {
@@ -113,9 +157,9 @@ class SlangTest {
         assertEquals("slang:s/crt/crt-geom.slangp", s.slang)
         assertEquals(mapOf("CRTgamma" to 2.2f), s.slangParams)
         assertTrue(s.stack.isEmpty())
-        assertEquals("crt-geom", s.label)
-        assertEquals("Your own: crt-geom", Picture.rowLabel(v))
-        assertEquals("crt-geom didn't load", Picture.rowLabel(v, setOf("slang:s/crt/crt-geom.slangp")))
+        assertEquals("crt-geom", s.label(com.joeysretro.joey64.TestWords))
+        assertEquals("Your own: crt-geom", Picture.rowLabel(com.joeysretro.joey64.TestWords, v))
+        assertEquals("crt-geom didn't load", Picture.rowLabel(com.joeysretro.joey64.TestWords, v, setOf("slang:s/crt/crt-geom.slangp")))
         // The host gets no built-in shader with it.
         assertTrue(Picture.native(v, s).ids.all { it == 0 })
         val back = ShaderPreset.fromJson(s.toJson("Geom"))!!

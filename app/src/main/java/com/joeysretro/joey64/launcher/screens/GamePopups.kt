@@ -33,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,6 +101,13 @@ fun GamePopups(game: LibraryGame, popup: GamePopup, model: LibraryModel, onPopup
     val paksValue by produceState<String?>(null, game.id, saveName, paksOpen) {
         value = saveName?.let { n -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { paksLabel(context, n) } }
     }
+    // Speech model (approved spoff mockup 2026-12-06, shots 1-4): only in a game that listens, after Paks.
+    val speech = remember(game.id) { com.joeysretro.joey64.voice.SpeechModels.forCode(game.headerId)?.takeIf { it.md5 != null } }
+    var speechOpen by remember(game.id) { mutableStateOf(false) }
+    var speechBack by remember(game.id) { mutableStateOf(false) }
+    val speechReady by produceState<Boolean?>(null, game.id, speechOpen) {
+        value = speech?.let { m -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.joeysretro.joey64.voice.SpeechModels.ready(context, m) } }
+    }
     val details by produceState<GameDetails?>(null, game.id, version) { value = model.details(game) }
     val inDetails = popup == GamePopup.Details
     // Achievements only while signed in to RetroAchievements (approved: no signed-out state).
@@ -126,8 +135,13 @@ fun GamePopups(game: LibraryGame, popup: GamePopup, model: LibraryModel, onPopup
         if (n == null) paksOpen = false
         else { PaksPopup(n, com.joeysretro.joey64.launcher.components.gameName(game.title)) { paksOpen = false; paksBack = true }; return }
     }
+    if (speechOpen && speech != null) {
+        SpeechModelPopup(game.headerId, speech, speechReady == true, model) { speechOpen = false; speechBack = true }
+        return
+    }
     if (naming) {
-        NamePopup("New collection", "", "${com.joeysretro.joey64.launcher.components.gameName(game.title)} goes in it.", null, model, onDismiss = { naming = false; backToNew = true }) { name ->
+        NamePopup(stringResource(R.string.collection_new_title), "",
+            stringResource(R.string.game_options_new_collection_note, com.joeysretro.joey64.launcher.components.gameName(game.title)), null, model, onDismiss = { naming = false; backToNew = true }) { name ->
             model.newCollection(name, game)
         }
         return
@@ -139,11 +153,11 @@ fun GamePopups(game: LibraryGame, popup: GamePopup, model: LibraryModel, onPopup
     JoeyDialog(
         onDismiss = { onPopup(null) },
         hints = when (popup) {
-            GamePopup.Details -> listOf(Hint("A", "Change box art"), Hint("B", "Back"))
-            GamePopup.Collections -> listOf(Hint("A", "Add / Remove"), Hint("B", "Back"))
-            GamePopup.Options -> listOf(Hint("A", "Select"), Hint("B", "Close"))
+            GamePopup.Details -> listOf(Hint("A", stringResource(R.string.hint_change_box_art)), Hint("B", stringResource(R.string.hint_back)))
+            GamePopup.Collections -> listOf(Hint("A", stringResource(R.string.hint_add_remove)), Hint("B", stringResource(R.string.hint_back)))
+            GamePopup.Options -> listOf(Hint("A", stringResource(R.string.hint_select)), Hint("B", stringResource(R.string.hint_close)))
             // One word per action (review sheet L5); the drawing said "Use this one". B steps back to Options.
-            GamePopup.Versions -> listOf(Hint("A", "Select"), Hint("B", "Back"))
+            GamePopup.Versions -> listOf(Hint("A", stringResource(R.string.hint_select)), Hint("B", stringResource(R.string.hint_back)))
         },
         interceptBack = { if (popup != GamePopup.Options) { onPopup(GamePopup.Options); true } else false },
         width = when (popup) { GamePopup.Details -> 640.dp; GamePopup.Collections -> 420.dp; GamePopup.Options -> 300.dp; GamePopup.Versions -> 470.dp },
@@ -160,50 +174,58 @@ fun GamePopups(game: LibraryGame, popup: GamePopup, model: LibraryModel, onPopup
         if (popup == GamePopup.Collections) AddToCollectionBody(game, model, landOnNew = backToNew) { naming = true }
         // Scrolls: with Saves and Screenshots the list is taller than a 1080p handheld's popup room (Thor, 2026-11-08).
         else Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-            if (popup == GamePopup.Versions) PopupTitle("Versions", "The tile plays the ticked one. Each keeps its own saves.")
+            if (popup == GamePopup.Versions) PopupTitle(stringResource(R.string.game_options_versions), stringResource(R.string.game_options_versions_note))
             else PopupTitle(com.joeysretro.joey64.launcher.components.gameName(game.title))
             when (popup) {
                 GamePopup.Options -> {
-                    JoeyOption("Play", modifier = Modifier.initialFocus(from == null && back == null && !paksBack)) { onPopup(null); onPlay() }
+                    JoeyOption(stringResource(R.string.game_options_play), modifier = Modifier.initialFocus(from == null && back == null && !paksBack && !speechBack)) { onPopup(null); onPlay() }
                     // Approved mockup 3: which copy this is, and the game's other copies.
                     versions?.let { v ->
                         val label = model.versionLabels(v).getOrNull(v.copies.indexOfFirst { it.id == game.id })?.ifEmpty { null }
-                        JoeyOption("Version", modifier = Modifier.initialFocus(from == GamePopup.Versions), value = (label ?: "${v.copies.size} copies") + "  ›") {
+                        JoeyOption(stringResource(R.string.game_options_version), modifier = Modifier.initialFocus(from == GamePopup.Versions),
+                            value = (label ?: pluralStringResource(R.plurals.game_options_copies, v.copies.size, v.copies.size)) + "  ›") {
                             from = GamePopup.Versions; onPopup(GamePopup.Versions)
                         }
                     }
                     // Approved netplay6 screen 8 (the v2 Play together, renamed Netplay).
                     // A 1-player game can't be hosted (Joey 2026-11-10): greyed "1 player only".
-                    if (model.onePlayerOnly(game)) JoeyOption("Netplay", value = "1 player only", enabled = false) {}
-                    else JoeyOption("Netplay", modifier = at("netplay"), value = "›") { onPopup(null); model.openNetplay(game, fromOptions = true) }
-                    JoeyOption("Details", modifier = Modifier.initialFocus(from == GamePopup.Details)) { from = GamePopup.Details; onPopup(GamePopup.Details) }
+                    if (model.onePlayerOnly(game)) JoeyOption(stringResource(R.string.game_options_netplay), value = stringResource(R.string.game_options_one_player_only), enabled = false) {}
+                    else JoeyOption(stringResource(R.string.game_options_netplay), modifier = at("netplay"), value = "›") { onPopup(null); model.openNetplay(game, fromOptions = true) }
+                    JoeyOption(stringResource(R.string.game_options_details), modifier = Modifier.initialFocus(from == GamePopup.Details)) { from = GamePopup.Details; onPopup(GamePopup.Details) }
                     // Left out only once read as having no readable file.
-                    if (gameSettings != null || !settingsRead) JoeyOption("Game settings", modifier = at("settings"),
+                    if (gameSettings != null || !settingsRead) JoeyOption(stringResource(R.string.game_options_game_settings), modifier = at("settings"),
                         value = gameSettings?.let { "$it  ›" } ?: "›") {
                         model.openGameSettings(game) { onPopup(null) }; model.openedFromOptions(game.id, "settings") }
                     // Approved paksmenu mockup 2026-11-17, screen 1: under Game settings; only once the game's file is known.
-                    if (saveName != null) JoeyOption("Paks", modifier = Modifier.initialFocus(paksBack && from == null),
-                        value = (paksValue ?: "") + "  ›") { paksOpen = true }
+                    if (saveName != null) JoeyOption(stringResource(R.string.game_options_paks), modifier = Modifier.initialFocus(paksBack && from == null),
+                        value = (paksValue ?: "") + "  ›") { paksOpen = true; speechBack = false }
+                    if (speech != null) JoeyOption(stringResource(R.string.game_options_speech_model), modifier = Modifier.initialFocus(speechBack && from == null),
+                        value = when (speechReady) {
+                            true -> stringResource(R.string.game_options_speech_model_value, stringResource(speech.label), speech.mb)
+                            false -> stringResource(R.string.game_options_speech_not_downloaded)
+                            null -> ""
+                        } + "  ›") {
+                        speechOpen = true; paksBack = false }
                     com.joeysretro.joey64.launcher.components.PopupDivider()
-                    JoeyOption("Cheats", modifier = at("cheats"), value = "›") { model.openCheats(game) { onPopup(null) }; model.openedFromOptions(game.id, "cheats") }
+                    JoeyOption(stringResource(R.string.game_options_cheats), modifier = at("cheats"), value = "›") { model.openCheats(game) { onPopup(null) }; model.openedFromOptions(game.id, "cheats") }
                     // no onPopup(null): see openCheats
-                    if (signedIn) JoeyOption("Achievements", modifier = at("achievements"), value = "›") {
+                    if (signedIn) JoeyOption(stringResource(R.string.game_options_achievements), modifier = at("achievements"), value = "›") {
                         model.openAchievements(game); model.openedFromOptions(game.id, "achievements") }
                     // Saves always opens (on the empty save when there's none). Screenshots is its second tab (approved
                     // paksmenu mockup 2026-11-17, screens 1-2): the row says both counts.
-                    if (counts != null || !countsRead) JoeyOption("Saves", modifier = at("saves").then(at("screenshots")),
-                        value = (counts?.optionsLabel?.let { "$it  ›" } ?: "›")) {
+                    if (counts != null || !countsRead) JoeyOption(stringResource(R.string.game_options_saves), modifier = at("saves").then(at("screenshots")),
+                        value = (counts?.let { "${savesLabel(it)}  ›" } ?: "›")) {
                         model.openSaves(game) { onPopup(null) }; model.openedFromOptions(game.id, "saves") }
                     com.joeysretro.joey64.launcher.components.PopupDivider()
-                    JoeyOption("Add to collection", modifier = Modifier.initialFocus(from == GamePopup.Collections), value = "›") {
+                    JoeyOption(stringResource(R.string.game_options_add_to_collection), modifier = Modifier.initialFocus(from == GamePopup.Collections), value = "›") {
                         from = GamePopup.Collections; onPopup(GamePopup.Collections)
                     }
                     // Settings › Library (approved mockup 2026-11-08, screen 8): the game leaves the library,
                     // Search and the filters; Settings › Library › Hidden games shows it again. Its tile goes,
                     // so focus lands on the grid's first game rather than the rail.
                     // A hidden game (the Hidden view, approved D7 2026-11-11): Show again where Hide game is.
-                    if (game.hiddenAt != null) JoeyOption("Show again") { onPopup(null); model.setHidden(game, false) { gridLanding?.arm() } }
-                    else JoeyOption("Hide game") { onPopup(null); model.setHidden(game, true) { gridLanding?.arm() } }
+                    if (game.hiddenAt != null) JoeyOption(stringResource(R.string.game_options_show_again)) { onPopup(null); model.setHidden(game, false) { gridLanding?.arm() } }
+                    else JoeyOption(stringResource(R.string.game_options_hide)) { onPopup(null); model.setHidden(game, true) { gridLanding?.arm() } }
                 }
                 GamePopup.Details -> details?.let { d -> DetailsBody(game, d, model) { boxArt = true } }
                 GamePopup.Collections -> {}
@@ -226,14 +248,15 @@ fun GamePopups(game: LibraryGame, popup: GamePopup, model: LibraryModel, onPopup
 private fun VersionsBody(v: com.joeysretro.joey64.launcher.library.LibraryArrange.Versions, model: LibraryModel, onPick: (LibraryGame) -> Unit) {
     val labels = remember(v) { model.versionLabels(v) }
     val name = remember(v) { com.joeysretro.joey64.launcher.library.LibraryArrange.shortTitle(v.plays.title).lowercase() }
+    val w = com.joeysretro.joey64.launcher.text.rememberWords()
     v.copies.forEachIndexed { i, copy ->
         val states by produceState<Int?>(null, copy.id) { value = model.savesCounts(copy)?.states }
         val own = com.joeysretro.joey64.launcher.library.LibraryArrange.shortTitle(copy.title)
         val detail = listOfNotNull(
             own.takeIf { it.lowercase() != name },
-            copy.playSeconds.takeIf { it > 0 }?.let { "Played " + DetailsText.playTime(it).replaceFirstChar { c -> c.lowercase() } },
-            states?.takeIf { it > 0 }?.let { if (it == 1) "1 save state" else "$it save states" },
-        ).joinToString(com.joeysretro.joey64.launcher.library.CopyLabels.SEPARATOR).ifEmpty { null }
+            copy.playSeconds.takeIf { it > 0 }?.let { w.get(R.string.game_options_played, DetailsText.playTime(it, w).replaceFirstChar { c -> c.lowercase() }) },
+            states?.takeIf { it > 0 }?.let { w.plural(R.plurals.game_options_save_states, it, it) },
+        ).joinToString(stringResource(R.string.common_separator)).ifEmpty { null }
         val plays = copy.id == v.plays.id
         JoeyRow(labels.getOrNull(i)?.ifEmpty { null } ?: copy.title, Modifier.initialFocus(plays), detail = detail,
             trailing = if (plays) { _ -> PickerTick() } else null) { onPick(copy) }
@@ -261,7 +284,7 @@ private fun DetailsBody(game: LibraryGame, d: GameDetails, model: LibraryModel, 
             contentAlignment = Alignment.Center,
         ) {
             val p = picture
-            if (p != null) Image(p, contentDescription = "Box art", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(shape))
+            if (p != null) Image(p, contentDescription = stringResource(R.string.game_details_box_art), contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(shape))
             else if (file == null) Text(com.joeysretro.joey64.launcher.components.gameName(game.title), style = JoeyTheme.type.tile, color = c.textSecondary, textAlign = TextAlign.Center,
                 maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(10.dp))
         }
@@ -269,21 +292,31 @@ private fun DetailsBody(game: LibraryGame, d: GameDetails, model: LibraryModel, 
     val info: @Composable (Modifier) -> Unit = { m ->
         Column(m) {
             val now = System.currentTimeMillis()
+            val w = com.joeysretro.joey64.launcher.text.rememberWords()
             val rows = listOf(
-                "Last played" to DetailsText.lastPlayed(d.lastPlayedAt, now, java.time.ZoneId.systemDefault()),
-                "Play time" to DetailsText.playTime(d.playSeconds),
-                "File" to (d.file ?: ""),
-                "Revision" to DetailsText.revision(d.revision),
-                "Region" to DetailsText.region(d.regionCode),
-                "Size" to DetailsText.size(d.romSize),
+                stringResource(R.string.game_details_last_played) to DetailsText.lastPlayed(d.lastPlayedAt, now, java.time.ZoneId.systemDefault(), w),
+                stringResource(R.string.game_details_play_time) to DetailsText.playTime(d.playSeconds, w),
+                stringResource(R.string.game_details_file) to (d.file ?: ""),
+                stringResource(R.string.game_details_revision) to DetailsText.revision(d.revision, w),
+                stringResource(R.string.game_details_region) to DetailsText.region(d.regionCode, w),
+                stringResource(R.string.game_details_size) to DetailsText.size(d.romSize, w),
             )
             for ((label, value) in rows) DetailRow(label, value)
-            DetailRow("RA hash", d.md5, code = true)
+            DetailRow(stringResource(R.string.game_details_ra_hash), d.md5, code = true)
         }
     }
     if (stacked) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { art(); info(Modifier.fillMaxWidth()) }
     else Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) { art(); info(Modifier.weight(1f)) }
     }
+}
+
+/** The options' Saves row: "No save states", "1 save state · 2 screenshots" (approved paksmenu mockup 2026-11-17, screen 1). */
+@Composable
+private fun savesLabel(c: LibraryModel.SavesCounts): String {
+    val states = if (c.states == 0) stringResource(R.string.game_options_no_save_states)
+        else pluralStringResource(R.plurals.game_options_save_states, c.states, c.states)
+    return if (c.screenshots == 0) states
+        else states + stringResource(R.string.common_separator) + pluralStringResource(R.plurals.game_options_screenshots, c.screenshots, c.screenshots)
 }
 
 @Composable
@@ -306,22 +339,23 @@ private fun BoxArtPopup(game: LibraryGame, d: GameDetails?, model: LibraryModel,
         if (uri != null) scope.launch { onDone(model.chooseImage(game, uri)) }
     }
     val inUse = d?.art
-    JoeyDialog(onDismiss = { onDone(false) }, hints = listOf(Hint("A", "Select"), Hint("B", "Close")), width = 300.dp) {
+    JoeyDialog(onDismiss = { onDone(false) }, hints = listOf(Hint("A", stringResource(R.string.hint_select)), Hint("B", stringResource(R.string.hint_close))), width = 300.dp) {
         Column {
-            PopupTitle("Box art")
+            PopupTitle(stringResource(R.string.game_box_art_title))
+            val inUseWords = stringResource(R.string.game_box_art_in_use)
             @Composable
             fun Choice(label: String, on: Boolean, land: Boolean, onClick: () -> Unit) =
                 JoeyRow(label, modifier = Modifier.initialFocus(land), trailing = { focused ->
-                    if (on) Icon(painterResource(R.drawable.ic_tick), contentDescription = "In use",
+                    if (on) Icon(painterResource(R.drawable.ic_tick), contentDescription = inUseWords,
                         tint = rowTextColor(c, focused, c.value), modifier = Modifier.size(18.dp))
                 }, onClick = onClick)
             // Focus lands on the one in use, as in every choice popup (A8 2026-11-12: it was always Choose image…).
             val downloaded = model.hasDownloaded(game)
             val none = inUse == ArtKind.Hidden || inUse == ArtKind.None
             val onDownloaded = downloaded && inUse == ArtKind.Downloaded
-            Choice("Choose image…", inUse == ArtKind.Custom, land = !none && !onDownloaded) { pick.launch(arrayOf("image/*")) }
-            if (downloaded) Choice("Downloaded art", inUse == ArtKind.Downloaded, land = onDownloaded) { scope.launch { model.chooseArt(game, ArtKind.Downloaded); onDone(true) } }
-            Choice("No box art", none, land = none) { scope.launch { model.chooseArt(game, ArtKind.Hidden); onDone(true) } }
+            Choice(stringResource(R.string.game_box_art_choose), inUse == ArtKind.Custom, land = !none && !onDownloaded) { pick.launch(arrayOf("image/*")) }
+            if (downloaded) Choice(stringResource(R.string.game_box_art_downloaded), inUse == ArtKind.Downloaded, land = onDownloaded) { scope.launch { model.chooseArt(game, ArtKind.Downloaded); onDone(true) } }
+            Choice(stringResource(R.string.game_box_art_none), none, land = none) { scope.launch { model.chooseArt(game, ArtKind.Hidden); onDone(true) } }
         }
     }
 }

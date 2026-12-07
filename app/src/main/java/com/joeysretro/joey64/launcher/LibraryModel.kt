@@ -1,6 +1,7 @@
 package com.joeysretro.joey64.launcher
 
 import com.joeysretro.joey64.launcher.storage.withChannel
+import com.joeysretro.joey64.launcher.storage.openChannel
 import com.joeysretro.joey64.launcher.library.ArchiveReader
 import com.joeysretro.joey64.JLog
 import android.app.Application
@@ -81,14 +82,25 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         }
     }
 
+    /**
+     * A game started from the library whose play isn't written yet (its id, and when it counts as played), so the list
+     * already has it where the play puts it (Recently played: first) while the library is hidden behind it, and when a
+     * game started the launcher again in a new process. Done only once the play was written, on return, the library
+     * showed the old order for a few frames and the highlight jumped to the game's new place (Joey 2026-12-06, Thor;
+     * Odin 2 Portal recordings: Cruis'n USA lit in row 2 for 4 frames, then first). The play written later is newer.
+     */
+    private val _playing = MutableStateFlow(plays.takeIf { it.contains("game") }?.let { it.getLong("game", 0) to it.getLong("wall", 0) })
+    private fun withPlay(l: List<LibraryGame>, play: Pair<Long, Long>?): List<LibraryGame> =
+        if (play == null) l else l.map { if (it.id == play.first && (it.lastPlayedAt ?: 0L) < play.second) it.copy(lastPlayedAt = play.second) else it }
+
     /** Every game in the ROM folders, hidden ones too, by title; null until the database has been read once. */
     private val _all = MutableStateFlow<List<LibraryGame>?>(null)
     /**
      * The games without hidden ones, in Settings › Library's Sort by order (approved mockup 2026-11-08):
      * what Search, the options and the Show popup's collections read. Null until the database has been read once.
      */
-    val games: StateFlow<List<LibraryGame>?> = combine(_all, settings.settings) { all, s ->
-        all?.let { l -> LibraryArrange.sort(l.filter { it.hiddenAt == null }, s.sortBy, s.favouritesFirst) }
+    val games: StateFlow<List<LibraryGame>?> = combine(_all, settings.settings, _playing) { all, s, play ->
+        all?.let { l -> LibraryArrange.sort(withPlay(l, play).filter { it.hiddenAt == null }, s.sortBy, s.favouritesFirst) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     /** Settings › Library › Hidden games: the hidden ones, the last hidden first. */
     val hidden: StateFlow<List<LibraryGame>> = combine(_all, settings.settings) { all, _ ->
@@ -200,7 +212,10 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     /** Each copy's line in its game's Versions and the hint row: "USA", "USA · Rev 2", "Europe · GameCube". */
     fun versionLabels(v: LibraryArrange.Versions): List<String> =
-        com.joeysretro.joey64.launcher.library.CopyLabels.lines(v.copies.map { it.title to it.region })
+        com.joeysretro.joey64.launcher.library.CopyLabels.lines(words(), v.copies.map { it.title to it.region })
+
+    /** UI words from the resources, read each time (they follow the locale). */
+    private fun words() = com.joeysretro.joey64.launcher.text.ContextWords(getApplication<Application>())
 
     /** The library grid's focused tile, for the hint row's line (approved mockup 2A); null while focus is elsewhere. */
     val focusedTile = MutableStateFlow<Long?>(null)
@@ -208,6 +223,8 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
     val chipFocused = MutableStateFlow(false)
     /** The Library's Search chip has focus: the hint row says A Search. */
     val searchChipFocused = MutableStateFlow(false)
+    /** The rail beside the grid has focus (approved liblett / libletall mockups): its ▲▼ word's string ("Letter", "Month") for the hint row, else null. */
+    val letterRailFocused = MutableStateFlow<Int?>(null)
 
     /** The focused tile's game and what it has (queue 5aa, approved mockup widescreen5aa.png): "Widescreen code", "Own
      *  16:9 mode", "60 fps code", "(WIP)" after a code whose versions are all marked WIP; the 60 fps filter puts its own first. */
@@ -219,10 +236,12 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         val extras = ex?.takeIf { it.first == id }?.second
         val v = id?.let { a?.versions?.get(it) }?.takeIf { it.plays.id == id }
         val versions = v?.let {
+            val w = com.joeysretro.joey64.launcher.text.ContextWords(getApplication<Application>())
             val label = versionLabels(it)[it.copies.indexOf(it.plays)]
-            listOfNotNull(label.takeIf { l -> l.isNotEmpty() }?.let { l -> "Plays $l" }, "${it.copies.size} versions")
+            listOfNotNull(label.takeIf { l -> l.isNotEmpty() }?.let { l -> w.get(com.joeysretro.joey64.R.string.library_tile_plays, l) },
+                w.plural(com.joeysretro.joey64.R.plurals.library_tile_versions, it.copies.size, it.copies.size))
         }.orEmpty()
-        (listOfNotNull(extras) + versions).takeIf { it.isNotEmpty() }?.joinToString(com.joeysretro.joey64.launcher.library.CopyLabels.SEPARATOR)
+        (listOfNotNull(extras) + versions).takeIf { it.isNotEmpty() }?.joinToString(words().get(com.joeysretro.joey64.R.string.common_separator))
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** [game]'s part of [tileEnd]: the kept index says which it has, its kept lists whether they're only WIP. */
@@ -234,17 +253,21 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         val keys = com.joeysretro.joey64.cheats.CheatLogic.keys(game.headerKey)
         val x = if (ex.isEmpty()) null else try {
             cheatLists.sourcesForGame(keys, download = false)?.let { com.joeysretro.joey64.video.GameExtras.from(it, keys.firstOrNull()) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e   // a newer read replaced this one: not a failure (it was logged as one, RG477M 2026-12-06)
         } catch (e: Exception) { JLog.w(TAG, "can't read ${game.title}'s lists: $e"); null }
-        fun wip(vs: List<com.joeysretro.joey64.video.ExtraVersion>?) = if (!vs.isNullOrEmpty() && vs.all { it.wip }) " (WIP)" else ""
+        val w = com.joeysretro.joey64.launcher.text.ContextWords(getApplication<Application>())
+        fun wip(text: String, vs: List<com.joeysretro.joey64.video.ExtraVersion>?) =
+            if (!vs.isNullOrEmpty() && vs.all { it.wip }) w.get(com.joeysretro.joey64.R.string.library_tile_wip, text) else text
         val ws = when {
-            "widescreen" in ex -> "Widescreen code" + wip(x?.widescreen)
-            own -> "Own 16:9 mode"
+            "widescreen" in ex -> wip(w.get(com.joeysretro.joey64.R.string.library_tile_widescreen), x?.widescreen)
+            own -> w.get(com.joeysretro.joey64.R.string.library_tile_own_widescreen)
             else -> null
         }
-        val fps = if ("60fps" in ex) "60 fps code" + wip(x?.fps) else null
+        val fps = if ("60fps" in ex) wip(w.get(com.joeysretro.joey64.R.string.library_tile_fps), x?.fps) else null
         val fpsFirst = view == com.joeysretro.joey64.launcher.library.LibraryView.Filter(com.joeysretro.joey64.launcher.library.AutoFilter.HasFps)
         return (if (fpsFirst) listOfNotNull(fps, ws) else listOfNotNull(ws, fps))
-            .joinToString(com.joeysretro.joey64.launcher.library.CopyLabels.SEPARATOR).takeIf { it.isNotEmpty() }
+            .joinToString(w.get(com.joeysretro.joey64.R.string.common_separator)).takeIf { it.isNotEmpty() }
     }
 
     /** Versions › Select: [copy] is what its game's tile plays from now on (until another copy is played or picked). */
@@ -276,7 +299,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
             _all.value = games
             JLog.i(TAG, "${game.title} ${if (hide) "hidden" else "shown again"}")
             if (!hide) {
-                _libraryNote.value = LibraryNote("Library", "${game.title} is back in the library")
+                _libraryNote.value = words().let { w -> LibraryNote(w.get(com.joeysretro.joey64.R.string.library_note_library), w.get(com.joeysretro.joey64.R.string.library_note_back, game.title)) }
                 if (_view.value == com.joeysretro.joey64.launcher.library.LibraryView.Hidden && _all.value.orEmpty().none { it.hiddenAt != null }) {
                     show(com.joeysretro.joey64.launcher.library.LibraryView.All)
                     libraryFocus = game.id
@@ -297,7 +320,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         // Another view starts at its first game, at the top.
         if (v != _view.value) { libraryFocus = null; libraryScroll = 0 to 0 }
         _view.value = v
-        JLog.i(TAG, "showing ${v.label}")
+        JLog.i(TAG, "showing $v")
     }
 
     /** Signed in: fetches which games have achievements when that list is a day old, then the filters read it. */
@@ -570,6 +593,34 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
             .putLong("wall", System.currentTimeMillis()).putString("md5", game.md5).apply()
     }
 
+    // The start [hiddenBehindGame] already moved (its uptime), so it moves once (LauncherActivity and the grid both call it).
+    private var movedPlay = -1L
+
+    /**
+     * The launcher went behind a game it started: the game takes its place as played now ([_playing]) while the library
+     * is hidden, and its id is returned. The play's real end and length are written on return ([resumed]).
+     */
+    fun hiddenBehindGame(): Long? {
+        val p = plays
+        if (!p.contains("game")) return null
+        val up = p.getLong("uptime", 0)
+        val id = p.getLong("game", 0)
+        if (up != movedPlay) { movedPlay = up; _playing.value = id to System.currentTimeMillis() }
+        return id
+    }
+
+    /**
+     * The play of [id] is written ([games], the library as read after it) or won't be (null: a restart lost its length):
+     * [_playing] lets go of it, so a play under a second or never written doesn't stay first (audit 2026-12-06).
+     */
+    private fun playWritten(id: Long, games: List<LibraryGame>?) {
+        if (games != null) _all.value = games
+        _playing.update { if (it?.first == id) null else it }
+    }
+
+    /** [l] as the library shows it with the game just started counted as played ([_playing]). */
+    fun withPlaying(l: List<LibraryGame>): List<LibraryGame> = withPlay(l, _playing.value)
+
     // ---- Continue and the recovery state (plan, Phase 3) ---------------------------------------------
 
     /** A recovery state left by a game that didn't quit cleanly, and how long before the close it was written. */
@@ -670,7 +721,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
             com.joeysretro.joey64.staterequest.StateRequests.answer(app, ask, answer, saveName)
             if (answer == com.joeysretro.joey64.staterequest.StateRequests.Answer.Yes) {
                 // "Thanks! The save state is on its way." at the bottom for 3 s (approved mockup 2026-11-12, screen 6).
-                _libraryNote.value = LibraryNote("Save state", "Thanks! The save state is on its way.")
+                _libraryNote.value = words().let { w -> LibraryNote(w.get(com.joeysretro.joey64.R.string.library_note_save_state), w.get(com.joeysretro.joey64.R.string.library_note_state_thanks)) }
                 com.joeysretro.joey64.staterequest.StateUpload.maybeSend(app)
             }
         }
@@ -716,7 +767,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
             val to = if (slot == FRESH) com.joeysretro.joey64.saves.ContinueOnPlay.Never else com.joeysretro.joey64.saves.ContinueOnPlay.Always
             store.save(store.read().copy(continueOnPlay = to))
             JLog.i(TAG, "Continue on Play set to ${to.name} from Play's popup")
-            if (slot == FRESH) "Play will always start fresh." else "Play will always go on from the auto save state."
+            app.getString(if (slot == FRESH) com.joeysretro.joey64.R.string.ingame_playnote_fresh else com.joeysretro.joey64.R.string.ingame_playnote_auto)
         } else null
         val load = when (slot) {
             FRESH -> null
@@ -795,10 +846,12 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         p.edit().clear().apply()
         val ms = android.os.SystemClock.uptimeMillis() - up
         // Negative: the device restarted since (uptime begins again), so the length isn't known.
-        if (ms <= 0) { checkStates(); return }
+        if (ms <= 0) { playWritten(id, null); checkStates(); return }
         viewModelScope.launch(Dispatchers.IO) {
             db.recordPlay(id, wall, ms / 1000)
             JLog.i(TAG, "played game $id for ${ms / 1000} s")
+            // The list takes the play as written (and earlier ones the list hadn't read yet), then drops [_playing]'s.
+            playWritten(id, db.libraryGames())
             // After the play is recorded: Continue is the game just played.
             checkStates()
         }
@@ -867,10 +920,11 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         viewModelScope.launch {
             job.join()
             val n = (_all.value?.size ?: 0) - (before ?: 0)
+            val w = words()
             _lookResult.value = when {
-                before == null || n == 0 -> "Up to date"
-                n > 0 -> if (n == 1) "1 new game" else "$n new games"
-                else -> if (n == -1) "1 game gone" else "${-n} games gone"
+                before == null || n == 0 -> w.get(com.joeysretro.joey64.R.string.library_look_up_to_date)
+                n > 0 -> w.plural(com.joeysretro.joey64.R.plurals.library_look_new, n, n)
+                else -> w.plural(com.joeysretro.joey64.R.plurals.library_look_gone, -n, -n)
             }
         }
     }
@@ -1026,11 +1080,8 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     /** The options' Saves and Screenshots values: the game's states ("3 states") and its screenshots; null when it has no readable file. */
-    data class SavesCounts(val states: Int, val screenshots: Int) {
-        val statesLabel get() = when (states) { 0 -> "No save states"; 1 -> "1 save state"; else -> "$states save states" }
-        /** The options' Saves row since Screenshots became its tab (approved paksmenu mockup 2026-11-17, screen 1). */
-        val optionsLabel get() = statesLabel + when (screenshots) { 0 -> ""; 1 -> " · 1 screenshot"; else -> " · $screenshots screenshots" }
-    }
+    // The options' Saves row ("1 save state · 2 screenshots") is worded in GamePopups (savesLabel).
+    data class SavesCounts(val states: Int, val screenshots: Int)
 
     /** The game's save name (what its saves and settings files are named after); null when it has no readable file. */
     suspend fun saveNameOf(game: LibraryGame): String? = withContext(Dispatchers.IO) { launcher.saveNameFor(game) }
@@ -1112,6 +1163,13 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
     val needsVoice: StateFlow<NeedsVoice?> = _needsVoice
     private var voiceJob: Job? = null
 
+    /** The failed card's line for [e]; null: an IOException outside the download (the storage, most likely). */
+    private fun speechWhy(e: com.joeysretro.joey64.voice.SpeechModels.Failed?): String {
+        val w = com.joeysretro.joey64.launcher.text.ContextWords(getApplication<Application>())
+        if (e == null) return w.get(com.joeysretro.joey64.R.string.speech_failed_storage)
+        return if (e.arg != null) w.get(e.res, e.arg) else w.get(e.res)
+    }
+
     /** Starts the game, unless it listens through the Voice Recognition Unit and its speech model isn't here yet. */
     private fun voiceThen(game: LibraryGame, intent: Intent, start: (Intent) -> Unit) {
         val m = com.joeysretro.joey64.voice.SpeechModels.forCode(game.headerId)
@@ -1139,9 +1197,9 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
                     }, { isActive })
                     null
                 } catch (e: com.joeysretro.joey64.voice.SpeechModels.Failed) {
-                    JLog.w(TAG, "${ask.model.name} speech model: ${e.message}${e.cause?.let { " ($it)" } ?: ""}"); e.message
+                    JLog.w(TAG, "${ask.model.name} speech model: ${e.message}${e.cause?.let { " ($it)" } ?: ""}"); speechWhy(e)
                 } catch (e: java.io.IOException) {
-                    JLog.e(TAG, "${ask.model.name} speech model: $e"); "Couldn't save the speech model. Is the storage full?"
+                    JLog.e(TAG, "${ask.model.name} speech model: $e"); speechWhy(null)
                 }
             }
             if (!isActive) return@launch
@@ -1167,6 +1225,66 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun voiceCancelled() {
         voiceJob?.cancel()
         _needsVoice.value = null
+    }
+
+    /**
+     * Options › Speech model's download (approved spoff mockup 2026-12-06, shots 2 and 4): today's download card, in the
+     * options' place, for [model]; [fresh] = Download again (the old copy stays until the new one is whole). No game
+     * starts: done, the card goes back to the options.
+     */
+    data class SpeechDownload(
+        val model: com.joeysretro.joey64.voice.SpeechModels.Model, val fresh: Boolean,
+        val phase: NeedsVoice.Phase = NeedsVoice.Phase.Downloading, val done: Long = 0, val why: String? = null,
+    )
+    private val _speechDownload = MutableStateFlow<SpeechDownload?>(null)
+    val speechDownload: StateFlow<SpeechDownload?> = _speechDownload
+    private var speechJob: Job? = null
+
+    /** Download / Download again / Try again: [onDone] once the model is ready. */
+    fun speechModelDownload(m: com.joeysretro.joey64.voice.SpeechModels.Model, fresh: Boolean, onDone: () -> Unit) {
+        if (speechJob?.isActive == true) return
+        val app = getApplication<Application>()
+        val start = if (fresh) 0L else com.joeysretro.joey64.voice.SpeechModels.partBytes(app, m)
+        _speechDownload.value = SpeechDownload(m, fresh, done = start)
+        val before = speechJob   // cancelled, but maybe still checking or unpacking
+        speechJob = viewModelScope.launch {
+            before?.join()
+            val failed = withContext(Dispatchers.IO) {
+                try {
+                    val progress = { have: Long, _: Long ->
+                        _speechDownload.update { cur -> if (cur != null && cur.phase == NeedsVoice.Phase.Downloading) cur.copy(done = have) else cur }
+                    }
+                    if (fresh) com.joeysretro.joey64.voice.SpeechModels.downloadFresh(app, m, progress, { isActive })
+                    else com.joeysretro.joey64.voice.SpeechModels.download(app, m, progress, { isActive })
+                    null
+                } catch (e: com.joeysretro.joey64.voice.SpeechModels.Failed) {
+                    JLog.w(TAG, "${m.name} speech model: ${e.message}${e.cause?.let { " ($it)" } ?: ""}"); speechWhy(e)
+                } catch (e: java.io.IOException) {
+                    JLog.e(TAG, "${m.name} speech model: $e"); speechWhy(null)
+                }
+            }
+            if (!isActive) return@launch
+            if (failed != null) _speechDownload.value = _speechDownload.value?.copy(phase = NeedsVoice.Phase.Failed, why = failed)
+            else { _speechDownload.value = null; onDone() }
+        }
+    }
+
+    /** Cancel or B on the download card: what came is kept for the next try. */
+    fun speechModelCancelled() {
+        speechJob?.cancel()
+        _speechDownload.value = null
+    }
+
+    /** Remove: the model and any kept part go (off the main thread, after any download of it has stopped). */
+    fun speechModelRemove(m: com.joeysretro.joey64.voice.SpeechModels.Model, onDone: () -> Unit) {
+        val before = speechJob
+        before?.cancel()
+        _speechDownload.value = null
+        viewModelScope.launch {
+            before?.join()
+            withContext(Dispatchers.IO) { com.joeysretro.joey64.voice.SpeechModels.remove(getApplication(), m) }
+            onDone()
+        }
     }
 
     /** A game ready to go: started, unless it's a TV with no controller connected (then [needsController] asks for one). */
@@ -1535,7 +1653,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     private fun lostOf(tree: String): LostFolder {
         val app = getApplication<Application>()
-        val path = try { FolderNames.of(app, tree.toUri()).let { (listOf(it.place) + it.folders).joinToString(" › ") } } catch (e: Exception) { "your ROMs folder" }
+        val path = try { FolderNames.of(app, tree.toUri()).let { (listOf(it.place) + it.folders).joinToString(" › ") } } catch (e: Exception) { app.getString(com.joeysretro.joey64.R.string.problem_lost_your_roms_folder) }
         return LostFolder(tree, path)
     }
 
@@ -1635,7 +1753,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
                         val input = app.contentResolver.openInputStream(f.uri) ?: return@submit false
                         val seven = input.buffered().use { s ->
                             if (ArchiveReader.kindOf(f.name, s) == ArchiveReader.Kind.SEVEN_Z) true
-                            else return@submit RomCheck.isN64(f.name, s)
+                            else return@submit RomCheck.isN64(f.name, s, { app.contentResolver.openChannel(f.uri) }, { app.contentResolver.openInputStream(f.uri) })
                         }
                         seven && app.contentResolver.withChannel(f.uri) { RomCheck.isN64In7z(it) }
                     } catch (e: Exception) { false }

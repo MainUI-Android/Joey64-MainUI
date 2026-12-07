@@ -142,6 +142,28 @@ fun rememberListPanel() = remember { ListPanelState() }
  */
 val LocalPanelHelp = androidx.compose.runtime.compositionLocalOf<PanelInfo?> { null }
 
+/**
+ * Settings search's way to a row (approved setsearch mockup 2026-12-06, screen 5): the row named [label] in a ListPanel's
+ * list takes focus once it's composed, then is [lit] for a second (the page clears it) so the eye finds it.
+ */
+@Stable
+class RowSeek {
+    var label by mutableStateOf<String?>(null)
+    var lit by mutableStateOf<String?>(null)
+    /**
+     * The row's other names while [label] is sought: a game's Video row reads "Texture pack" and a PAL game's "50 fps"
+     * (release audit 0.2.13, S6: the jump found no row there).
+     */
+    var also: List<String> = emptyList()
+
+    /** Seeks the row named [label], or one of [also]. */
+    fun seek(label: String, also: List<String> = emptyList()) { this.also = also; this.label = label }
+
+    /** A row named [name] is the one sought. */
+    fun wants(name: String): Boolean { val l = label ?: return false; return name == l || name in also }
+}
+val LocalRowSeek = androidx.compose.runtime.staticCompositionLocalOf<RowSeek?> { null }
+
 /** The list a row is in, so the row can say it has focus ([ListPanelState.lastRow]); null in popups and the panel. */
 val LocalListPanel = androidx.compose.runtime.compositionLocalOf<ListPanelState?> { null }
 
@@ -195,12 +217,17 @@ fun ListPanel(state: ListPanelState, info: PanelInfo, hints: List<Hint>, onHints
         .onFocusChanged { state.listFocused = it.hasFocus }
         .onSizeChanged { state.viewport = it.height }
     state.rowSteps = hints.any { it.key == "◀▶" }
-    LaunchedEffect(inside, hints, wide, info.pickable, state.focusedChoice, info.insideHints, info.enterLabel, state.overflows) {
+    val hScroll = androidx.compose.ui.res.stringResource(com.joeysretro.joey64.R.string.hint_scroll)
+    val hToList = androidx.compose.ui.res.stringResource(com.joeysretro.joey64.R.string.hint_back_to_the_list)
+    val hBack = androidx.compose.ui.res.stringResource(com.joeysretro.joey64.R.string.hint_back)
+    val hPick = androidx.compose.ui.res.stringResource(com.joeysretro.joey64.R.string.hint_pick)
+    val hMore = androidx.compose.ui.res.stringResource(com.joeysretro.joey64.R.string.hint_more)
+    LaunchedEffect(inside, hints, wide, info.pickable, state.focusedChoice, info.insideHints, info.enterLabel, state.overflows, hToList) {
         onHints(when {
-            inside && !info.pickable -> listOf(Hint("▲▼", "Scroll"), Hint("◀", "Back to the list"), Hint("B", "Back"))
-            inside -> info.insideHints?.invoke(state.focusedChoice) ?: listOf(Hint("A", "Pick"), Hint("◀", "Back to the list"), Hint("B", "Back"))
+            inside && !info.pickable -> listOf(Hint("▲▼", hScroll), Hint("◀", hToList), Hint("B", hBack))
+            inside -> info.insideHints?.invoke(state.focusedChoice) ?: listOf(Hint("A", hPick), Hint("◀", hToList), Hint("B", hBack))
             wide && info.pickable && hints.none { it.key == "◀▶" } -> hints.take(1) + Hint("▶", info.enterLabel) + hints.drop(1)
-            state.canRead -> (if (hints.firstOrNull()?.key == "A") 1 else 0).let { at -> hints.take(at) + Hint("▶", "More") + hints.drop(at) }
+            state.canRead -> (if (hints.firstOrNull()?.key == "A") 1 else 0).let { at -> hints.take(at) + Hint("▶", hMore) + hints.drop(at) }
             else -> hints
         })
     }

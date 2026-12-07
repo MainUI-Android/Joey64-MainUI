@@ -106,7 +106,12 @@ class StatsOverlay(private val activity: Activity, private val wm: WindowManager
         if (lastTime != 0L && now > lastTime) {
             val vps = (frames - lastFrames) * 1000.0 / (now - lastTime)
             val fps = (drawn - lastDrawn) * 1000.0 / (now - lastTime)
-            val speed = if (target > 0) vps * 100 / target else 0.0
+            // Speed over the last 2 s (4 samples), not one 0.5 s window: a window holds whole frames and the Handler
+            // stretches it a few ms, so one window wobbled about 3% and a full-speed game read 99% (RP5, 2026-12-07).
+            val (oldFrames, oldTime) = speedRing[speedAt]
+            val span = if (oldTime != 0L && now > oldTime) oldFrames to oldTime else lastFrames to lastTime
+            val speedVps = (frames - span.first) * 1000.0 / (now - span.second)
+            val speed = if (target > 0) speedVps * 100 / target else 0.0
             // Kept while hidden too, so the hotkey turning the stats on shows today's speeds at once ([apply]).
             lastVps = vps; lastFps = fps; lastSpeed = speed; lastTarget = target; measured = true
             // Read every tick, shown or not: it needs the reading before, so a layout that adds CPU has it at once (B5).
@@ -117,8 +122,14 @@ class StatsOverlay(private val activity: Activity, private val wm: WindowManager
                 else render()
             }
         }
+        if (lastTime == 0L) speedRing.fill(0 to 0L)
+        speedRing[speedAt] = frames to now; speedAt = (speedAt + 1) % speedRing.size
         lastFrames = frames; lastDrawn = drawn; lastTime = now
     }
+
+    /** The last 4 samples' (framesRun, time), oldest at [speedAt]; cleared when sampling starts again. */
+    private val speedRing = Array(4) { 0 to 0L }
+    private var speedAt = 0
 
     private var lastVps = 0.0; private var lastFps = 0.0; private var lastSpeed = 0.0; private var lastTarget = 0.0
     private var measured = false
@@ -141,7 +152,8 @@ class StatsOverlay(private val activity: Activity, private val wm: WindowManager
             battery = bat.first, heatC = bat.second, ramUsedGb = mem?.first, ramTotalGb = mem?.second,
             device = device, driver = driver, renderer = renderer, app = app,
             game = if (StatsLine.Game in lines) game() else emptyList())
-        val sideRows = StatsText.sideRows(s, lines)
+        val words = com.joeysretro.joey64.launcher.text.ContextWords(activity)
+        val sideRows = StatsText.sideRows(words, s, lines)
         val side = when (settings.layout) {
             StatsLayout.Side -> { view.sideScale = 1f; true }
             StatsLayout.Corner -> false
@@ -150,7 +162,7 @@ class StatsOverlay(private val activity: Activity, private val wm: WindowManager
             // window sits 4 dp in), down to Small's. The corner only when the picture fills the width.
             StatsLayout.Auto -> sideBar().let { bar -> if (bar > 0) view.fitSide(sideRows, bar - 6 * dp); bar > 0 }
         }
-        view.set(if (side) sideRows else StatsText.rows(s, lines), bars, count, target, side)
+        view.set(if (side) sideRows else StatsText.rows(words, s, lines), bars, count, target, side)
     }
 
     // ---- readings ---------------------------------------------------------------------------
@@ -205,7 +217,9 @@ private class StatsView(context: Context) : View(context) {
         }
     /** Down the side: the text this much smaller, to fit the black bar (Auto; [fitSide]). */
     var sideScale = 1f
-        set(v) { field = v; textSp = textSp }
+        set(v) { field = v; if (v >= 1f) tight = false; textSp = textSp }
+    /** Down the side at the smallest text and still too wide: less padding, no spare (Auto; [fitSide]). */
+    private var tight = false
     var alignRight = true
     var lineGraph = true
     var side = false
@@ -256,18 +270,21 @@ private class StatsView(context: Context) : View(context) {
 
     // ---- down the side (mockup 2 screen 1: 12 px text, 1.38 lines, 7 px gaps, the graph 84 x 36, padding 6 x 7) ----
     private val base get() = sValue.textSize
-    private val sPadH get() = 7 * density
+    private val sPadH get() = (if (tight) 4 else 7) * density
 
-    /** The side panel's content width: the widest line; the graph at least the mockup's 84 at 12. */
+    /**
+     * The side panel's content width: the widest line; with a graph at least the mockup's 84 at 12 (without one, Simple's
+     * two lines, that minimum made the panel wider than the Flip's 4:3 bar, 2026-12-06 item 61).
+     */
     private fun sideContent(rows: List<StatsRow>): Float {
-        var w = base * 7f
+        var w = if (rows.any { it.graph }) base * 7f else 0f
         for (r in rows) w = maxOf(w, when {
-            r.value != null -> sName.measureText(r.text) + 6 * density + sValue.measureText(r.value)
+            r.value != null -> sName.measureText(r.text) + (if (tight) 4 else 6) * density + sValue.measureText(r.value)
             r.heading -> sHead.measureText(r.text)
             r.dim -> sQuiet.measureText(r.text)
             else -> 0f
         })
-        return w + 4 * density // spare, so a number growing a digit doesn't move the window each tick
+        return w + (if (tight) 0 else 4) * density // spare, so a number growing a digit doesn't move the window each tick
     }
 
     /** The side panel's width for [rows]. */
@@ -276,7 +293,8 @@ private class StatsView(context: Context) : View(context) {
     /**
      * Auto: true when [rows] fit in [room] px down the side, at the size in use, or else made smaller in steps, no
      * smaller than Small's side text (11 sp in the corner, so 10.2 sp). The size only shrinks during a play; [sideScale]
-     * goes back to 1 with the settings ([StatsOverlay.apply]). False: still too wide, left at the smallest size.
+     * goes back to 1 with the settings ([StatsOverlay.apply]). At the smallest size, still too wide: the padding narrows
+     * ([tight]). False: too wide even then.
      */
     fun fitSide(rows: List<StatsRow>, room: Float): Boolean {
         if (sideWidth(rows) <= room) return true
@@ -287,7 +305,9 @@ private class StatsView(context: Context) : View(context) {
             sideScale = s
             if (sideWidth(rows) <= room) return true
         }
-        return false
+        tight = true
+        requestLayout()
+        return sideWidth(rows) <= room
     }
 
     private fun sideRowH(r: StatsRow) = when {

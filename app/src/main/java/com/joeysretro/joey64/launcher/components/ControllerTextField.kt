@@ -3,6 +3,7 @@ package com.joeysretro.joey64.launcher.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.input.key.Key
@@ -71,6 +73,11 @@ fun ControllerTextField(
     onSubmit: (() -> Unit)? = null,
     /** GameShark codes (Add code): monospace, capitals, several lines; Enter starts a new line and B stops typing. */
     code: Boolean = false,
+    /**
+     * A password field's eye (issue #16, approved showpw mockup A, Joey 2026-12-06): drawn at the field's end, a tap
+     * shows or hides the password ([showPassword] is the caller's, so its Y press can do the same).
+     */
+    onToggleShow: (() -> Unit)? = null,
 ) {
     val c = JoeyTheme.colors
     var typing by remember { mutableStateOf(startTyping) }
@@ -87,6 +94,21 @@ fun ControllerTextField(
     val (boxSource, boxFocused) = rememberFocusState()
     val (fieldSource, fieldFocused) = rememberFocusState()
     val lit = boxFocused || fieldFocused
+    // Typing stopped and the field still has focus (it stays focusable until the box takes it, see its canFocus): the
+    // box takes it, also when the landing's own request was refused (seen once on the Odin 2 Portal), so A types again.
+    // The field's focus as it changes (the interaction source's flag can lag a frame, and the backstop must not pull
+    // focus back from the result Down or Done moved it to). Refused (the box can't take focus in touch mode), the field
+    // lets go of it, as before, instead of holding focus while not typing (audit 2026-12-06).
+    val boxFocus = remember { FocusRequester() }
+    var fieldHasFocus by remember { mutableStateOf(false) }
+    var letGo by remember { mutableStateOf(false) }
+    LaunchedEffect(typing, fieldHasFocus) {
+        if (typing) letGo = false
+        else if (fieldHasFocus) {
+            androidx.compose.runtime.withFrameNanos { }
+            if (!typing && fieldHasFocus && !runCatching { boxFocus.requestFocus(FocusDirection.Enter) }.getOrDefault(false)) letGo = true
+        }
+    }
     // A B / Back press that stopped typing: its key-up is eaten as well.
     var eatBackUp by remember { mutableStateOf(false) }
 
@@ -183,17 +205,31 @@ fun ControllerTextField(
                         }
                     }
                     .focusRequester(fieldFocus)
-                    .focusProperties { canFocus = typing },
+                    // Still focusable while it has focus after typing stops, until the box below takes it: dropped at
+                    // once, Android moved focus to the next item first (Search settings: B lit the first result, then
+                    // the box; Joey 2026-12-06, Thor).
+                    .onFocusChanged { fieldHasFocus = it.hasFocus }
+                    .focusProperties { canFocus = typing || (fieldHasFocus && !letGo) },
             )
             if (!typing) {
                 // The focus stop while not typing. Pressing it (A or a tap) starts typing.
                 Box(
                     modifier = Modifier
                         .matchParentSize()
+                        .focusRequester(boxFocus)
                         .landFocus(backToBox)
                         .clickable(interactionSource = boxSource, indication = null) { typing = true },
                 )
             }
+        }
+        if (isPassword && onToggleShow != null) {
+            androidx.compose.material3.Icon(
+                androidx.compose.ui.res.painterResource(if (showPassword) com.joeysretro.joey64.R.drawable.ic_eye_off else com.joeysretro.joey64.R.drawable.ic_eye),
+                contentDescription = androidx.compose.ui.res.stringResource(if (showPassword) com.joeysretro.joey64.R.string.field_hide_password else com.joeysretro.joey64.R.string.field_show_password),
+                tint = if (lit) c.accent else c.textDim,
+                modifier = Modifier.padding(start = 8.dp).size(18.dp)
+                    .clickable(interactionSource = null, indication = null) { onToggleShow() },
+            )
         }
         trailing?.invoke()
     }

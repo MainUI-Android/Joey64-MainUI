@@ -32,9 +32,12 @@ object HintFit {
     }
 }
 
-/** One entry in the hint row: the key ("A", "L/R", "◀ ▶") and what it does ("Play"). */
+/**
+ * One entry in the hint row: the key ("A", "L/R", "◀ ▶") and what it does ("Play"). [search]: the key opens or edits a
+ * search (Y Search, Y Edit search), which isn't a row's action ([RowActions.of]); told by this flag, never by the words.
+ */
 @Immutable
-data class Hint(val key: String, val action: String)
+data class Hint(val key: String, val action: String, val search: Boolean = false)
 
 /**
  * The hint row along the bottom (approved layout rule): it runs the full screen width, under the
@@ -47,7 +50,13 @@ data class Hint(val key: String, val action: String)
 fun HintRow(hints: List<Hint>, modifier: Modifier = Modifier, end: String? = null) {
     ReportPageHints(hints) // a page's long press offers its X / Y / Start (review sheet M30)
     // A TV remote has OK and Back, not a controller's buttons (approved Android TV mockup 2026-11-09, screen 4).
-    val hints = if (com.joeysretro.joey64.launcher.layout.RemoteKeys.active) com.joeysretro.joey64.launcher.layout.RemoteKeys.hints(hints) else hints
+    val remote = com.joeysretro.joey64.launcher.layout.RemoteKeys.active
+    val hints = if (remote) com.joeysretro.joey64.launcher.layout.RemoteKeys.hints(hints, androidx.compose.ui.res.stringResource(com.joeysretro.joey64.R.string.hint_options)) else hints
+    // The remote's keys by name (OK, Hold OK, Back); the hints keep the English keys, which the code goes by.
+    val remoteOk = androidx.compose.ui.res.stringResource(com.joeysretro.joey64.R.string.remote_key_ok)
+    val remoteHoldOk = androidx.compose.ui.res.stringResource(com.joeysretro.joey64.R.string.remote_key_hold_ok)
+    val remoteBack = androidx.compose.ui.res.stringResource(com.joeysretro.joey64.R.string.remote_key_back)
+    fun keyName(k: String) = if (!remote) k else when (k) { "OK" -> remoteOk; "Hold OK" -> remoteHoldOk; "Back" -> remoteBack; else -> k }
     val c = JoeyTheme.colors
     val s = JoeyTheme.spacing
     Box(modifier.fillMaxWidth().background(c.surface)) {
@@ -60,24 +69,30 @@ fun HintRow(hints: List<Hint>, modifier: Modifier = Modifier, end: String? = nul
             content = {
                 for (hint in hints) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (hint.key.isNotEmpty()) KeyBadge(hint.key) // a hint with no key is a line of text ("Any button you press is used")
+                        if (hint.key.isNotEmpty()) KeyBadge(keyName(hint.key)) // a hint with no key is a line of text ("Any button you press is used")
                         Text(hint.action, style = JoeyTheme.type.hint, color = c.textSecondary, maxLines = 1, softWrap = false)
                     }
                 }
                 // [end]: a line on the right of the bar (the screenshot viewer's "Mario Tennis · Today, 9:14 pm · 1 of 8").
                 if (end != null) Box(Modifier.heightIn(min = s.hintRow), contentAlignment = Alignment.CenterEnd) {
-                    Text(end, style = JoeyTheme.type.hint, color = c.textSecondary, maxLines = 1, softWrap = false)
+                    Text(end, style = JoeyTheme.type.hint, color = c.textSecondary, maxLines = 1, softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             },
         ) { measurables, constraints ->
             val loose = constraints.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity)
-            val all = measurables.map { it.measure(loose) }
-            val endText = if (end != null) all.last() else null
-            val placeables = if (end != null) all.dropLast(1) else all
-            val room = constraints.maxWidth - (endText?.let { it.width + 18.dp.roundToPx() } ?: 0)
-            val shown = HintFit.fit(placeables.map { it.width }, room.coerceAtLeast(0), 18.dp.roundToPx(), 10.dp.roundToPx())
+            val hintMeasurables = if (end != null) measurables.dropLast(1) else measurables
+            val placeables = hintMeasurables.map { it.measure(loose) }
+            // The hints come first; [end] gets what's left and ends in "…" when it's longer (a long line, or a
+            // translation, was drawn over the hints: the library's tile line in en-XA, 2026-12-06). No room, no line.
+            val gapEnd = 18.dp.roundToPx()
+            val shown = HintFit.fit(placeables.map { it.width }, constraints.maxWidth, gapEnd, 10.dp.roundToPx())
+            val used = shown.indices.sumOf { placeables[it].width } + shown.gap * (shown.indices.size - 1).coerceAtLeast(0)
+            val left = constraints.maxWidth - used - (if (shown.indices.isEmpty()) 0 else gapEnd)
+            val endText = if (end != null && left >= 48.dp.roundToPx())
+                measurables.last().measure(constraints.copy(minWidth = 0, maxWidth = left)) else null
             // At least the bar's height; taller only if a font scale makes the words taller (review sheet L1).
-            val h = maxOf(constraints.minHeight, all.maxOfOrNull { it.height } ?: 0)
+            val h = maxOf(constraints.minHeight, placeables.maxOfOrNull { it.height } ?: 0, endText?.height ?: 0)
             layout(constraints.maxWidth, h) {
                 endText?.placeRelative(constraints.maxWidth - endText.width, (h - endText.height) / 2)
                 var x = 0

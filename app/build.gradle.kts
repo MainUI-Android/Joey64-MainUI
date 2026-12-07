@@ -100,8 +100,8 @@ android {
         minSdk = 29
         // Android 16 (API 36), Google Play's minimum since 2026-08-31 (Joey64 isn't on Play; kept, Joey 2026-11-16).
         targetSdk = 36
-        versionCode = System.getenv("MAINUI_VERSION_CODE")?.toInt() ?: 21
-        versionName = System.getenv("MAINUI_VERSION_NAME") ?: "0.2.12"
+        versionCode = System.getenv("MAINUI_VERSION_CODE")?.toInt() ?: 22
+        versionName = System.getenv("MAINUI_VERSION_NAME") ?: "0.2.13"
         ndk { abiFilters += "arm64-v8a" }
         // 16 KB page alignment for the host and the driver hooks (devices with 16 KB pages can't load 4 KB-aligned
         // libraries; NDK 27 still links at 4 KB by default). The core and librashader get theirs in their own builds.
@@ -111,6 +111,20 @@ android {
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
         buildConfigField("String", "SS_DEV_ID", "\"${ssScramble(localProperties.getProperty("screenscraper.devId", ""))}\"")
         buildConfigField("String", "SS_DEV_PASSWORD", "\"${ssScramble(localProperties.getProperty("screenscraper.devPassword", ""))}\"")
+        // Settings › Appearance › Language's list (2026-12-07): every values-xx folder whose lang.xml says it is a
+        // translation, as a language tag ("values-zh-rCN" -> "zh-CN", "values-b+sr+Latn" -> "sr-Latn").
+        val translations = file("src/main/res").listFiles().orEmpty()
+            .filter { d ->
+                val lang = d.resolve("lang.xml")
+                d.isDirectory && d.name.startsWith("values-") && lang.isFile &&
+                    Regex("""lang_translated"\s*>\s*true""").containsMatchIn(lang.readText())
+            }
+            .map { d ->
+                val q = d.name.removePrefix("values-")
+                if (q.startsWith("b+")) q.removePrefix("b+").replace('+', '-') else q.replace("-r", "-")
+            }
+            .sorted()
+        buildConfigField("String", "TRANSLATIONS", "\"${translations.joinToString(",")}\"")
     }
     buildFeatures { buildConfig = true }
 
@@ -133,7 +147,17 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (keystoreProperties.containsKey("storeFile")) signingConfig = signingConfigs.getByName("release")
         }
+        debug {
+            // Languages (issue #10): debug builds carry the en-XA / ar-XB pseudo-locales, so text still in Kotlin
+            // shows up as plain English beside the accented strings.xml text, and long/RTL layouts can be checked.
+            isPseudoLocalesEnabled = true
+        }
     }
+    // Languages (issue #10): Android 13+'s per-app language setting lists every values-xx folder (res/resources.properties
+    // says the plain values/ folder is English); a translation is a pull request with values-xx/strings.xml and lang.xml
+    // (CONTRIBUTING.md). A translation may leave strings out: those show in English.
+    androidResources { generateLocaleConfig = true }
+    lint { disable += "MissingTranslation" }
     sourceSets["main"].assets.srcDir(buildInfoAssets)
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     packaging { jniLibs { useLegacyPackaging = true } } // core .so must be extracted for dlopen

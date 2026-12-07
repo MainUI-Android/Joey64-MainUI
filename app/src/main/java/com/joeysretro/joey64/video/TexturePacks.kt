@@ -178,8 +178,6 @@ object TexPacks {
         return add to out
     }
 
-    /** Card 2's reason a file is left out, from the archives' sentences: "the .zip is damaged". */
-    fun leftOutWhy(why: String) = why.substringAfter(": ")
 
     /** Card 4: which packs fit in [free], smallest first, by place in [needs]. Pure, for tests. */
     fun fits(needs: List<Long>, free: Long): Set<Int> {
@@ -242,8 +240,15 @@ object TexPacks {
      * devices (they report ~7.3-7.6 GB), else the core's 256. 5u, Odin 3 Portal 2026-11-28, Mario Kart 64 with an
      * 11.2 GB pack: at 256 MB the races' textures didn't fit and replacements used 8 frames before were evicted over and
      * over (3443 in 2 minutes, flickering between the pack's and the N64's); 512 with the core's row reclaim: 383.
+     * Since 2026-12-06 (Joey: "1 GB where allowed", "Grow as needed") this is a cap: the core starts the image at
+     * 128 MB and grows it in 128 MB steps only when what was drawn in the last 10 s doesn't fit. 12 GB devices
+     * (they report ~11.2 GB) get 1 GB where the GPU allows a 16384-wide image, else the core keeps 512.
      */
-    fun bufferMb(totalMemMb: Long): Int = if (totalMemMb >= 7000) 512 else 256
+    fun bufferMb(totalMemMb: Long): Int = when {
+        totalMemMb >= 10_500 -> 1024
+        totalMemMb >= 7000 -> 512
+        else -> 256
+    }
 }
 
 /**
@@ -272,7 +277,7 @@ class TexPackStore(private val context: Context) {
      * a folder picked before 5ad, its .hts packs read where they are.
      */
     data class Look(val uri: String, val name: String, val file: Boolean, val packs: List<TexPack>, val needs: List<Long>, val free: Long,
-                    val leftOut: List<Pair<String, String>>, val old: Boolean = false)
+                    val leftOut: List<Pair<String, TexFail>>, val old: Boolean = false)
 
     /**
      * Looks through a picked folder (or, [file], a picked file) for packs, as the scans did: .hts, .htc, folders of PNGs, and
@@ -280,10 +285,10 @@ class TexPackStore(private val context: Context) {
      */
     fun look(uri: Uri, file: Boolean): Look {
         val now = System.currentTimeMillis()
-        val leftOut = ArrayList<Pair<String, String>>()
+        val leftOut = ArrayList<Pair<String, TexFail>>()
         val found = ArrayList<TexPack>()
         val key = uri.toString()
-        var name = if (file) "The file" else "the folder"
+        var name = context.getString(if (file) com.joeysretro.joey64.R.string.texpack_the_file else com.joeysretro.joey64.R.string.texpack_the_folder)
         if (file) {
             var picked: String? = null
             var size = 0L
@@ -295,26 +300,26 @@ class TexPackStore(private val context: Context) {
             val n = picked
             if (n != null) name = n
             when {
-                n == null -> leftOut.add(name to "it can't be read")
+                n == null -> leftOut.add(name to TexFail(TexFail.Reason.PickUnreadable))
                 TexArchives.isArchive(n) -> {
                     val l = TexArchives.list(context, uri, n)
                     val inIt = if (l.problem == null) TexPacks.findInArchive(l.entries, key, key, n) else emptyList()
                     val why = l.problem ?: if (inIt.isEmpty()) TexArchives.NO_PACK else null
-                    if (why != null) { leftOut.add(n to TexPacks.leftOutWhy(why)); JLog.w(TAG, "texture packs: $n: $why") }
+                    if (why != null) { leftOut.add(n to why); JLog.w(TAG, "texture packs: $n: $why") }
                     found.addAll(inIt)
                 }
                 else -> {
                     val htc = n.endsWith(TexPacks.HTC_SUFFIX, ignoreCase = true)
                     val suffix = if (htc) TexPacks.HTC_SUFFIX else TexPacks.SUFFIX
-                    if (!n.endsWith(suffix, ignoreCase = true) || n.length == suffix.length) leftOut.add(n to "it isn't a .zip, .7z, .hts or .htc")
+                    if (!n.endsWith(suffix, ignoreCase = true) || n.length == suffix.length) leftOut.add(n to TexFail(TexFail.Reason.NotAPackFile))
                     else n.dropLast(suffix.length).let { pn -> found.add(TexPack(key, key, pn, pn, n, size, png = false, htc = htc)) }
                 }
             }
         } else {
-            name = displayName(uri) ?: "the folder"
+            name = displayName(uri) ?: context.getString(com.joeysretro.joey64.R.string.texpack_the_folder)
             val space = try { com.joeysretro.joey64.launcher.storage.TreeSpace(context.contentResolver, uri) } catch (e: Exception) { null }
             val walked = try { space?.walkOrNull(maxDepth = 6) } catch (e: Exception) { null }
-            if (space == null || walked == null) leftOut.add(name to "it can't be read")
+            if (space == null || walked == null) leftOut.add(name to TexFail(TexFail.Reason.PickUnreadable))
             else {
                 val seen = walked.map { (path, e) -> TexPacks.Seen(path, e.first, e.second.size) }
                 JLog.i(TAG, "texture packs: ${seen.size} files in $name")
@@ -324,7 +329,7 @@ class TexPackStore(private val context: Context) {
                     if (e.second.isDir || !TexArchives.isArchive(path.last())) continue
                     val doc = space.documentUri(e.first)
                     val l = TexArchives.list(context, doc, path.last())
-                    if (l.problem != null) { leftOut.add(path.last() to TexPacks.leftOutWhy(l.problem)); JLog.w(TAG, "texture packs: ${path.joinToString("/")}: ${l.problem}"); continue }
+                    if (l.problem != null) { leftOut.add(path.last() to l.problem); JLog.w(TAG, "texture packs: ${path.joinToString("/")}: ${l.problem}"); continue }
                     found.addAll(TexPacks.findInArchive(l.entries, key, doc.toString(), path.last()))
                 }
             }
@@ -334,7 +339,7 @@ class TexPackStore(private val context: Context) {
         // The same pack twice, or a .htc beside its game's .hts (queue: fold into one), is left out as already added.
         val (packs, dupes) = TexPacks.pickOrder(found.map { it.copy(copy = !it.converts, addedFrom = it.archive ?: it.file, addedAt = now) }, have)
         // A .htc folded into its .hts from the same pick (one archive holding both) isn't named: that file is being added.
-        for (p in dupes) if (packs.none { it.source == p.source } && leftOut.none { it.first == p.source }) leftOut.add(p.source to "already added")
+        for (p in dupes) if (packs.none { it.source == p.source } && leftOut.none { it.first == p.source }) leftOut.add(p.source to TexFail(TexFail.Reason.AlreadyAdded))
         JLog.i(TAG, "texture packs: ${packs.size} to add from $name" + if (leftOut.isEmpty()) "" else ", left out: ${leftOut.joinToString { it.first + " (" + it.second + ")" }}")
         return Look(key, name, file, packs, packs.map { room(it).first }, freeSpace(), leftOut)
     }
@@ -457,6 +462,24 @@ class TexPackStore(private val context: Context) {
     /** The .hts the core made from [p]'s PNGs (named after the ROM it was made at), or null before. */
     fun converted(p: TexPack): File? = convDir(p).listFiles { f -> f.isFile && f.name.endsWith(TexPacks.SUFFIX) }?.firstOrNull()
     fun isConverted(p: TexPack) = converted(p)?.let { TexPacks.htsWhole(it) } == true
+    /**
+     * The copy's entries were written again as LZ4, or that was tried (research idea 2, 2026-12-07): `lz4` in its folder.
+     * Copies made before it get the pass once, in the background, as a conversion step.
+     */
+    fun isRepacked(p: TexPack) = File(convDir(p), "lz4").isFile
+    fun markRepacked(p: TexPack, how: String) = try { File(convDir(p), "lz4").writeText(how) } catch (e: Exception) { }
+    /**
+     * A pass that never came back (the core crashed in it: the marker still says "trying"): its part-written copy goes
+     * and the pack keeps the file it had, so a crash happens once, not at every start (audit of batch-1207, 2026-12-07).
+     */
+    fun endCrashedRepack(p: TexPack) {
+        val m = File(convDir(p), "lz4")
+        if (!m.isFile || runCatching { m.readText() }.getOrNull() != "trying") return
+        convDir(p).listFiles { f -> f.name.endsWith(".lz4tmp") }?.forEach { it.delete() }
+        markRepacked(p, "kept: crashed")
+    }
+    /** Made, but its LZ4 pass is still to do. */
+    fun needsRepack(p: TexPack) = p.converts && isConverted(p) && !isRepacked(p)
     /** The PNG copy is in place (the core builds the .hts from it at the game's next start). */
     fun isCopied(p: TexPack) = File(convDir(p), "copied").isFile
 
@@ -468,6 +491,8 @@ class TexPackStore(private val context: Context) {
      *  and the room free.
      */
     fun room(p: TexPack): Pair<Long, Long> {
+        // The LZ4 pass writes a second copy beside the first (about as big, a little smaller) before replacing it.
+        if (needsRepack(p)) return ((converted(p)?.length() ?: 0L) + (64L shl 20)) to dir.apply { mkdirs() }.usableSpace
         if (p.copies) return (p.size + (64L shl 20)) to freeSpace()
         if (p.takenOut) return (p.size + (64L shl 20)) to dir.apply { mkdirs() }.usableSpace
         if (p.htc) return (p.size + p.size / 20 + (if (p.archiveUri != null) p.size else 0L) + (64L shl 20)) to dir.apply { mkdirs() }.usableSpace
@@ -477,7 +502,7 @@ class TexPackStore(private val context: Context) {
     }
 
     /** What [copyPngs] did: the PNGs in the pack (the build's total), or why not. */
-    data class Copied(val pngs: Int, val why: String?)
+    data class Copied(val pngs: Int, val why: TexFail?)
 
     /**
      * Copies [p]'s PNGs into its conversion folder as `<romName>/...` ([romName] the game's header name exactly: the core
@@ -492,16 +517,16 @@ class TexPackStore(private val context: Context) {
         val tree = Uri.parse(p.folder)
         val space = try {
             com.joeysretro.joey64.launcher.storage.TreeSpace(context.contentResolver, tree, DocumentsContract.getDocumentId(Uri.parse(p.id)))
-        } catch (e: Exception) { return Copied(0, "the folder can't be read") }
-        val files = space.walkOrNull(maxDepth = 6) ?: return Copied(0, "the folder can't be read")
+        } catch (e: Exception) { return Copied(0, TexFail(TexFail.Reason.FolderUnreadable)) }
+        val files = space.walkOrNull(maxDepth = 6) ?: return Copied(0, TexFail(TexFail.Reason.FolderUnreadable))
         val pngs = files.filter { (_, e) -> !e.second.isDir && e.second.name.endsWith(".png", ignoreCase = true) }
-        if (pngs.isEmpty()) return Copied(0, "no PNGs found in it")
+        if (pngs.isEmpty()) return Copied(0, TexFail(TexFail.Reason.NoPngs))
         val total = pngs.sumOf { it.second.second.size }.coerceAtLeast(1)
         var done = 0L
         var failed = 0
         for ((n, f) in pngs.withIndex()) {
             val (path, e) = f
-            if (n % 256 == 255 && index().orEmpty().none { it.id == p.id }) return Copied(pngs.size, "it was removed")
+            if (n % 256 == 255 && index().orEmpty().none { it.id == p.id }) return Copied(pngs.size, TexFail(TexFail.Reason.Removed))
             val to = File(out, (listOf(romName) + path).joinToString("/"))
             // Display names come from the documents provider (audit 0.2.9): one that is "..", or holds a '/', must not
             // write outside the conversion folder.
@@ -524,7 +549,7 @@ class TexPackStore(private val context: Context) {
         }
         if (failed > 0) {
             JLog.w(TAG, "texture packs: $failed of ${pngs.size} PNGs of ${p.shown} couldn't be copied")
-            return Copied(pngs.size, "$failed of ${pngs.size} files couldn't be copied")
+            return Copied(pngs.size, TexFail.filesNotCopied(failed, pngs.size))
         }
         JLog.i(TAG, "texture packs: ${pngs.size} PNGs of ${p.shown} copied for converting, ${TexPacks.sizeLabel(done)}")
         return Copied(pngs.size, null)
@@ -552,13 +577,14 @@ class TexPackStore(private val context: Context) {
     private val failuresFile = File(dir, "failures.json")
     private fun failKey(p: TexPack) = "${p.size}:${p.addedAt}"
 
-    fun lastingFailure(p: TexPack): String? =
-        readJson(failuresFile)?.optJSONObject(p.id)?.takeIf { it.optString("key") == failKey(p) }?.optString("why")?.ifEmpty { null }
+    /** Saved as a reason code; one saved as English before the codes is still read ([TexFail.read]). */
+    fun lastingFailure(p: TexPack): TexFail? =
+        TexFail.read(readJson(failuresFile)?.optJSONObject(p.id)?.takeIf { it.optString("key") == failKey(p) }?.optString("why"))
 
-    @Synchronized fun noteFailure(p: TexPack, why: String?) {
+    @Synchronized fun noteFailure(p: TexPack, why: TexFail?) {
         val o = readJson(failuresFile) ?: JSONObject()
         if (why == null) { if (!o.has(p.id)) return; o.remove(p.id) }
-        else o.put(p.id, JSONObject().put("key", failKey(p)).put("why", why))
+        else o.put(p.id, JSONObject().put("key", failKey(p)).put("why", why.encode()))
         writeJson(failuresFile, o)
     }
 
