@@ -77,17 +77,18 @@ object Joey64States : MainUIStateApi.Emulator {
         return onStateThread(g) {
             if (slot == MainUIStateApi.RESUME_SLOT) {
                 val data = NativeBridge.saveState(TIMEOUT_MS) ?: throw IllegalStateException("the core gave no state")
-                // (The same thread's saveState: the achievements' progress of that moment.)
+                // (The same thread's saveState: the achievements' progress and a VRU game's word list of that moment.)
                 val achv = NativeBridge.stateProgress()
+                val vru = NativeBridge.stateVru()
                 val f = resumeFile(g)
                 f.parentFile?.mkdirs()
                 val part = File(f.path + ".part")
-                part.writeBytes(StateFormat.wrap(data, achv))
+                part.writeBytes(StateFormat.wrap(data, achv, vru = vru))
                 if (!part.renameTo(f)) { part.delete(); throw IOException("couldn't write ${f.name}") }
                 f.absolutePath
             } else {
                 val n = joeySlot(slot)
-                if (!g.states.save(n)) throw IllegalStateException("${StateSlots.label(n)} wasn't saved")
+                if (!g.states.save(n)) throw IllegalStateException("Slot $n wasn't saved")
                 StateSlots.fileName(g.states.saveName, n)
             }
         }
@@ -100,11 +101,11 @@ object Joey64States : MainUIStateApi.Emulator {
             if (slot == MainUIStateApi.RESUME_SLOT) {
                 val f = resumeFile(g)
                 val parts = (if (f.isFile) StateFormat.read(f.readBytes()) else null) ?: throw IllegalStateException("there is no resume state")
-                if (!NativeBridge.loadState(parts.mem, parts.achv, TIMEOUT_MS)) throw IllegalStateException("the core didn't take the resume state")
+                if (!NativeBridge.loadState(parts.mem, parts.achv, parts.vru, TIMEOUT_MS)) throw IllegalStateException("the core didn't take the resume state")
             } else {
                 val n = joeySlot(slot)
                 // Undoable, as a load by hand (Undo load state goes back).
-                if (!g.states.load(n, undoable = true)) throw IllegalStateException("${StateSlots.label(n)} didn't load")
+                if (!g.states.load(n, undoable = true)) throw IllegalStateException("Slot $n didn't load")
             }
         }
     }
