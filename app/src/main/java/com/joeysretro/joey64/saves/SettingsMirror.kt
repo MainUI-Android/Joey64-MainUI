@@ -6,6 +6,7 @@ import com.joeysretro.joey64.launcher.storage.DataFolders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,6 +40,9 @@ object SettingsMirror {
     private const val FIXED_TIME = 1_577_836_800_000L
 
     private val lock = Mutex()
+
+    /** Counts first-run bring-ins ([moved]): the library lists changed under the launcher, which reads them again. */
+    val broughtIn = kotlinx.coroutines.flow.MutableStateFlow(0)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val PATH = listOf(DIR, FILE)
 
@@ -72,6 +76,15 @@ object SettingsMirror {
             old.delete(PATH)
             if (old.list(listOf(DIR)).isEmpty()) old.delete(listOf(DIR))
         } catch (e: Exception) { JLog.e(TAG, "can't remove the old folder's copy: $e") }
+        // A fresh install (still in first-run setup) picking a folder that has a copy (Joey64 used it before: a
+        // reinstall, or a new device) takes that copy's settings and library lists in, instead of setting it aside for
+        // its own defaults (Joey 2026-12-07: "Yes bring them in"; the Fold 8 reinstall came back with defaults).
+        val fresh = try { !com.joeysretro.joey64.launcher.settings.SettingsStore(context).settings.first().setupDone } catch (e: Exception) { false }
+        if (fresh && pull(context)) {
+            JLog.i(TAG, "first run: the folder's settings and library lists brought in")
+            broughtIn.value++
+            return@withLock
+        }
         keepAside(context)
         push(context)
     }

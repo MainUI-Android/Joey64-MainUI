@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -47,6 +49,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.joeysretro.joey64.launcher.components.FocusLanding
+import com.joeysretro.joey64.launcher.components.keepPressedFocus
 import com.joeysretro.joey64.launcher.components.Hint
 import com.joeysretro.joey64.launcher.components.HintRow
 import com.joeysretro.joey64.launcher.components.LauncherRail
@@ -152,12 +155,19 @@ class LauncherActivity : ComponentActivity() {
         started = true
         // Settings that came in: every screen starts again, so none keeps (and later saves) the old ones.
         com.joeysretro.joey64.saves.SettingsMirror.sync(this) { runOnUiThread { if (!isFinishing && !isDestroyed) recreate() } }
+        com.joeysretro.joey64.video.DriverMirror.syncSoon(this)
     }
 
     // Texture packs (approved mockup texpacks4): with the launcher up no game is played, so a conversion waiting on one
     // goes on, and PNG packs still to convert start (a pack that waited for room is tried again).
+    /** Screen orientation's Use it for (orient mockup 2026-12-07): the library held one way, or turning with the device. */
+    fun applyTurn() {
+        requestedOrientation = com.joeysretro.joey64.video.ScreenTurn.library(com.joeysretro.joey64.video.VideoStore(this).all())
+    }
+
     override fun onResume() {
         super.onResume()
+        applyTurn()
         // Again on every resume (Joey 2026-11-29: devices with a 60/120 Hz switch): a rate changed in the system's settings
         // while Joey64 was in the background reaches Frame pacing's Auto and Black frame insertion's greying.
         com.joeysretro.joey64.video.ScreenRefresh.update(this)
@@ -207,6 +217,9 @@ class LauncherActivity : ComponentActivity() {
         com.joeysretro.joey64.video.ScreenRefresh.update(this)
         super.onCreate(savedInstanceState)
         com.joeysretro.joey64.Controllers.init(this)
+        applyTurn()
+        // Settings' GPU driver lists only this GPU family's drivers (VideoChoices.driversFor).
+        com.joeysretro.joey64.video.VideoChoices.gpuFamily = com.joeysretro.joey64.video.VideoChoices.familyOf(this)
         // Analog-only triggers press L2 / R2 for the library's pages (TriggerKeys.Callback).
         window.callback = com.joeysretro.joey64.controls.TriggerKeys.Callback(window.callback)
         // The session log (files/logs) starts here when the app opens to the launcher, so first run, the
@@ -329,7 +342,12 @@ private fun LauncherApp(model: LibraryModel, importModel: ImportModel, fzModel: 
 
         // The whole window's shape decides the layout (one column, the bottom bar); debug builds can set another size.
         com.joeysretro.joey64.launcher.layout.DevFrame { com.joeysretro.joey64.launcher.layout.TvSafeArea(JoeyTheme.colors.page) { ProvideScreenLayout(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()) {
+        // The library keeps out of the camera cutout (Fold 8, Joey 2026-12-07: the cover screen's camera sat over the UI;
+        // from Android 15 the window is laid out behind it whatever it asks). The page colour still fills behind it.
+        Box(Modifier.fillMaxSize().background(JoeyTheme.colors.page)
+            .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout)
+            // Under a popup, focus stays on the row the popup came from (Global chip flash, Fold 8 2026-12-07).
+            .keepPressedFocus()) {
         Column(Modifier.fillMaxSize().background(JoeyTheme.colors.page)) {
             if (s == null) return@Column
             val folders = s.romFolders.map { it.toUri() }

@@ -23,6 +23,8 @@ enum class VideoKey(val key: String, private val base: String) {
     Trim("trim_border", "on"),
     Integer("integer", "off"),
     Orientation("orientation", "landscape"),
+    /** Screen orientation › Use it for (approved orient mockup 2026-12-07; video/ScreenTurn.kt): games, both, library. All games only. */
+    OrientationUse("orientation_use", "games"),
     Cutout("cutout", "off"),
     Brightness("brightness", "0"),
     Contrast("contrast", "0"),
@@ -143,9 +145,16 @@ object VideoChoices {
         VideoChoice("16:9", R.string.video_choice_16_9, R.string.video_choice_aspect_16_9_detail),
         VideoChoice("stretch", R.string.video_choice_stretch, R.string.video_choice_stretch_detail))
     val onOff = listOf(VideoChoice("off", R.string.common_off), VideoChoice("on", R.string.common_on))
+    /** Which way, as the orient mockup draws it: Auto, Landscape, Portrait. */
     val orientation = listOf(
-        VideoChoice("landscape", R.string.video_choice_landscape), VideoChoice("portrait", R.string.video_choice_portrait, R.string.video_choice_portrait_detail),
-        VideoChoice("auto", R.string.video_choice_follow_device, R.string.video_choice_follow_device_detail))
+        VideoChoice("auto", R.string.video_choice_auto, R.string.video_choice_orient_auto_detail),
+        VideoChoice("landscape", R.string.video_choice_landscape, R.string.video_choice_landscape_detail),
+        VideoChoice("portrait", R.string.video_choice_portrait, R.string.video_choice_orient_portrait_detail))
+    /** Use it for (All games only): games only is how Joey64 was before. */
+    val orientationUse = listOf(
+        VideoChoice("both", R.string.video_orient_use_both, R.string.video_orient_use_both_detail),
+        VideoChoice("games", R.string.video_orient_use_games, R.string.video_orient_use_games_detail),
+        VideoChoice("library", R.string.video_orient_use_library, R.string.video_orient_use_library_detail))
     val sharpen = listOf(
         VideoChoice("off", R.string.common_off), VideoChoice("cas", R.string.video_choice_cas, R.string.video_choice_cas_detail),
         VideoChoice("fsr", R.string.video_choice_fsr, R.string.video_choice_fsr_detail))
@@ -155,8 +164,31 @@ object VideoChoices {
         VideoChoice("gliden64", R.string.video_choice_gliden64, R.string.video_choice_gliden64_detail))
     /** Bundled drivers taken out 2026-12-05 (GpuRules.Driver): a saved pick of one runs as Auto. */
     val REMOVED_DRIVERS = setOf("faux123", "r2", "apex", "purple", "duo", "k11")
-    /** The bundled drivers, then the ones the user added (queue 5k, [UserDrivers.listed]) as "user:<key>". */
-    val driver get() = DRIVERS + UserDrivers.listed.map { d -> VideoChoice(d.value, 0, labelText = { d.name }, detailText = { w -> d.line(w) }) }
+    /** The bundled drivers this GPU can run ([gpuFamily]), then the ones the user added (queue 5k, [UserDrivers.listed]) as "user:<key>". */
+    val driver get() = driversFor(gpuFamily) + userDrivers()
+    private fun userDrivers() = UserDrivers.listed.map { d -> VideoChoice(d.value, 0, labelText = { d.name }, detailText = { w -> d.line(w) }) }
+
+    /** This device's GPU family, "adreno" or "mali" (null: not known, every driver listed); the launcher sets it ([familyOf]). */
+    @Volatile var gpuFamily: String? = null
+    /** Bundled drivers for one GPU family only (Joey 2026-12-07: "mali devices should see mali drivers and adreno sees adreno"). */
+    private val ADRENO_DRIVERS = setOf("bundled", "turnip", "purple19", "turnipz", "armsx2")
+    private val MALI_DRIVERS = setOf("malisx2", "panvk")
+    /** The bundled choices shown on [family]: Auto and System everywhere, the Turnip family on Adreno, malisx2 and PanVK on Mali. */
+    fun driversFor(family: String?): List<VideoChoice> = when (family) {
+        "adreno" -> DRIVERS.filter { it.value !in MALI_DRIVERS }
+        "mali" -> DRIVERS.filter { it.value !in ADRENO_DRIVERS }
+        else -> DRIVERS
+    }
+    /** The family from the `device` pref gpu_family the game screen keeps, else kgsl (Adreno) or /dev/mali0 (Mali), else null. */
+    fun familyOf(context: android.content.Context): String? {
+        val kept = context.getSharedPreferences("device", android.content.Context.MODE_PRIVATE).getString("gpu_family", null)
+        return when {
+            kept != null -> kept.takeIf { it.startsWith("adreno") || it.startsWith("mali") }?.let { if (it.startsWith("adreno")) "adreno" else "mali" }
+            java.io.File("/sys/class/kgsl/kgsl-3d0/gpu_model").exists() -> "adreno"
+            java.io.File("/dev/mali0").exists() -> "mali"
+            else -> null
+        }
+    }
     /** A bundled driver: its own name, never translated. */
     private fun named(value: String, name: String, @StringRes detail: Int) = VideoChoice(value, 0, detail, labelText = { name })
     private val DRIVERS = listOf(
@@ -204,6 +236,7 @@ object VideoChoices {
         VideoKey.Resolution -> resolution
         VideoKey.Aspect -> aspect
         VideoKey.Orientation -> orientation
+        VideoKey.OrientationUse -> orientationUse
         VideoKey.Sharpen -> sharpen
         VideoKey.Renderer -> renderer
         VideoKey.Driver -> driver
@@ -215,7 +248,8 @@ object VideoChoices {
         else -> onOff
     }
 
-    fun label(words: Words, key: VideoKey, value: String): String = of(key).firstOrNull { it.value == value }?.label(words)
+    fun label(words: Words, key: VideoKey, value: String): String = (if (key == VideoKey.Driver) DRIVERS + userDrivers() else of(key))
+        .firstOrNull { it.value == value }?.label(words)
         // An added driver that isn't there any more, or a bundled one taken out (2026-12-05), runs as Auto (MainActivity.setupGpu).
         ?: if (key == VideoKey.Driver && (value.startsWith(UserDriver.PREFIX) || value in REMOVED_DRIVERS)) words.get(R.string.video_choice_auto)
         // A game's own Widescreen / 60 fps: the version's cheat name, as its popup names it.

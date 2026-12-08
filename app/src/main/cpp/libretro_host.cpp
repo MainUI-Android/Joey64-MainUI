@@ -1146,6 +1146,11 @@ void applySurfaceIfChanged() {
         // was stretched to the screen (Retroid Pocket Duo: 1920x969 on 1920x1080). EGL follows the
         // window size by itself.
         g_vk.resizeSwapchain();
+    } else if (g_vulkan && g_vk.sizeOff()) {
+        // Built at a size that isn't the window's (a stale currentExtent after a turn): build again, at most every 100 ms.
+        static std::chrono::steady_clock::time_point next{};
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next) { next = now + std::chrono::milliseconds(100); g_vk.resizeSwapchain(); }
     }
 }
 
@@ -2983,6 +2988,7 @@ JNIEXPORT jboolean JNICALL JNI(loadCore)(JNIEnv* env, jobject, jstring path, jst
 
 JNIEXPORT void JNICALL JNI(setSurface)(JNIEnv* env, jobject, jobject surface) {
     uint64_t asked;
+    g_vk.wantSize(0, 0); // a new window: its surfaceChanged gives the size
     {
         std::lock_guard<std::mutex> lk(g_surfaceMutex);
         if (g_pendingWindow) ANativeWindow_release(g_pendingWindow);
@@ -3003,7 +3009,7 @@ JNIEXPORT void JNICALL JNI(setSurface)(JNIEnv* env, jobject, jobject surface) {
         LOGI("surface: the game hadn't let go of the window after 500 ms");
 }
 
-JNIEXPORT void JNICALL JNI(surfaceResized)(JNIEnv*, jobject) { g_surfaceResized = true; }
+JNIEXPORT void JNICALL JNI(surfaceResized)(JNIEnv*, jobject, jint w, jint h) { g_vk.wantSize(w, h); g_surfaceResized = true; }
 
 // Note: loadGame runs on the UI thread and makes the context current there;
 // start() hands the context to the emulation thread.
@@ -3057,6 +3063,13 @@ JNIEXPORT jintArray JNICALL JNI(viTrim)(JNIEnv* env, jobject) {
 // A panel down the right over the paused game: per mille of the window's width it covers, 0 none (display_opts.h fit).
 JNIEXPORT void JNICALL JNI(setPanelRight)(JNIEnv*, jobject, jint perMille) {
     Display::opts().panelRight = std::max(0, std::min(800, (int)perMille));
+}
+
+// Fill the camera cutout Off: the cutout's safe insets in px of a refW x refH window (display_opts.h fit); all 0 none.
+JNIEXPORT void JNICALL JNI(setSafeArea)(JNIEnv*, jobject, jint l, jint t, jint r, jint b, jint refW, jint refH) {
+    auto& o = Display::opts();
+    o.safe[0] = std::max(0, (int)l); o.safe[1] = std::max(0, (int)t); o.safe[2] = std::max(0, (int)r); o.safe[3] = std::max(0, (int)b);
+    o.safeRefW = refW; o.safeRefH = refH;
 }
 
 // Touch controls in portrait: the picture's top in per mille of the window's height, -1 centred.
@@ -3287,9 +3300,12 @@ JNIEXPORT jboolean JNICALL JNI(loadGame)(JNIEnv* env, jobject, jstring rom, jstr
     // Monsters (async on the Flip's Mali: black at 0.2 fps, the game spinning on "Unaligned dword write"; the cached
     // interpreter too; sync plays the title and intro, 2026-11-16 og2-flip), Knife Edge (async on Mali: the VI goes off ~5 s in
     // with Unaligned dword write 800cbc84, black from then on; every region, RG 476H and RG477M; sync plays it, as the
-    // Odin 3 Portal's default sync did, 2026-11-29 blk1 gp3 / keA-keE). An
-    // explicit option override (--es opts) wins.
-    static const char* const kSyncRdpGames[] = {"NPF", "NRI", "NRE", "NCU", "NYS", "NSL", "NBC", "NTQ", "NOM", "NKE"};
+    // Odin 3 Portal's default sync did, 2026-11-29 blk1 gp3 / keA-keE), Hey You, Pikachu! (async on Mali: leaving the
+    // bedroom, the game frees the Z buffer at 8038f800 and loads a compressed scene file there; the RDP's late Z writes
+    // land on it, its LZH decoder builds a table from the bad data, writes past it over the OS event table and the game
+    // crashes, picture and sound stopped; one player's RG 406H twice, our RG477M 3 of 3 async, sync 0 of 2 at 59.5-60
+    // fps, 2026-12-07 rw1/rw2i/sync1-2; Pikachuu Genki de Chuu shares the code). An explicit option override (--es opts) wins.
+    static const char* const kSyncRdpGames[] = {"NPF", "NRI", "NRE", "NCU", "NYS", "NSL", "NBC", "NTQ", "NOM", "NKE", "NPG"};
     std::string id = romGameId(buf);
     std::vector<std::pair<size_t, uint8_t>> cartUndo;
     if (!disk) { const std::string fix = applyCartFix(buf, cartUndo); if (!fix.empty()) LOGI("%s", fix.c_str()); }
