@@ -1,6 +1,5 @@
 package com.joeysretro.joey64.launcher.screens
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import com.joeysretro.joey64.JLog
 import androidx.compose.foundation.Image
@@ -95,7 +94,7 @@ private fun stateLoad(slot: Int) = when (slot) {
 private fun shortName(t: String) = t.substringBefore(" (").ifBlank { t }
 
 /**
- * Saves, one page per game, opened from the library (a game's options › Saves; not from the pause menu, Joey 2026-11-08).
+ * Saves, one page per game, opened from the library (a game's options › Saves; not from the pause menu, 2026-11-08).
  * Approved mockups 2026-11-08: build_savemgr.py, then build_savemgr2.py ("Approve as drawn"), which folds the in-game save
  * into its actions, as it's one file. Left: In-game save (Back up now, Restore a backup with the count, Delete save; grey
  * when there's nothing to act on), then the states that are there (Auto and the older quit saves, Recovery when it's this
@@ -130,7 +129,7 @@ fun SavesScreen(g: SavesGame, onHints: (List<Hint>) -> Unit, onPlay: (load: Stri
         value = withContext(Dispatchers.IO) {
             val states = manager.states()
             SavesData(manager.gameSaves(), states,
-                states.mapNotNull { st -> st.picture?.let { p -> BitmapFactory.decodeByteArray(p, 0, p.size)?.asImageBitmap()?.let { st.slot to it } } }.toMap(),
+                states.mapNotNull { st -> st.picture?.let { p -> com.joeysretro.joey64.states.GameStates.decodePicture(p)?.asImageBitmap()?.let { st.slot to it } } }.toMap(),
                 manager.backups())
         }
     }
@@ -174,7 +173,7 @@ fun SavesScreen(g: SavesGame, onHints: (List<Hint>) -> Unit, onPlay: (load: Stri
         // The right panel's picture is no taller than leaves room for its lines (Odin 2 Portal 1920x1080: the
         // Last backup line was cut off at the bottom, and the panel has nothing to focus to scroll to it). What the
         // right column holds besides the picture is measured, so the picture takes all the height that's left (a fixed
-        // guess left empty space, Joey 2026-11-14).
+        // guess left empty space, 2026-11-14).
         BoxWithConstraints(Modifier.weight(1f)) {
         val density = LocalDensity.current
         var rightH by remember { mutableIntStateOf(0) }

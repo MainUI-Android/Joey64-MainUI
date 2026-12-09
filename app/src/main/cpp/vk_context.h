@@ -44,7 +44,10 @@ public:
     // A swapchain whose size isn't the one Android gave: the run loop rebuilds it.
     bool sizeOff() const {
         const uint32_t w = wantW_, h = wantH_;
-        return swapchain_ != VK_NULL_HANDLE && w && h && (fullExtent_.width != w || fullExtent_.height != h);
+        // Not again for a size already tried that came out different (outside the surface's min/max extent: release
+        // audit 0.2.14, finding 5, it would be rebuilt every 100 ms for the whole play).
+        return swapchain_ != VK_NULL_HANDLE && w && h && (fullExtent_.width != w || fullExtent_.height != h) &&
+               !(triedW_ == w && triedH_ == h);
     }
     bool hasWindow() const { return swapchain_ != VK_NULL_HANDLE; }
     // A window without a swapchain (its create failed) or whose surface was lost: the run loop calls retrySwapchain
@@ -64,8 +67,12 @@ public:
     // endFrame re-presents the last image if the core produced no new one.
     // show = false (fast-forward frame skip): the core's work is submitted but nothing is presented.
     bool beginFrame(bool show = true);
+    // Run-ahead (audit 2026-12-08, R1): timed pacing's sleep before the real frame, whose input poll is the one the shown
+    // picture answers; the next shown beginFrame then doesn't pace again. dropPaceAhead: no shown frame came after it.
+    void paceAhead();
+    void dropPaceAhead() { pacedAhead_ = false; }
     // Timed pacing's sleeps since the last call (ms): beginFrame sleeps there, so the host takes them out of the frame's
-    // work (Joey 2026-11-22: Smash on the Thor showed Frame 16.5 ms; every 120 Hz timed frame read about one frame).
+    // work (2026-11-22: Smash on the Thor showed Frame 16.5 ms; every 120 Hz timed frame read about one frame).
     double takePacedMs() { double ms = pacedNs_ / 1e6; pacedNs_ = 0; return ms; }
     void endFrame();
     void videoRefresh(const void* data, unsigned w, unsigned h); // from retro_video_refresh
@@ -88,7 +95,7 @@ public:
     // linearly to the screen (sharp-bilinear), instead of one linear scale. Pixels keep crisp edges
     // without the uneven widths of plain nearest. Can be switched while running.
     void setSharp(bool on) { sharp_ = on; }
-    // Fast-forward below the chosen resolution draws with Sharp pixels' blit (Joey 2026-11-14), so the 1x or 2x
+    // Fast-forward below the chosen resolution draws with Sharp pixels' blit (2026-11-14), so the 1x or 2x
     // picture stays crisp instead of a soft stretch.
     void setFfSharp(bool on) { ffSharp_ = on; }
     // The last picture the core handed over, at its own size, as top-down RGBA8 (screenshots, state
@@ -165,6 +172,7 @@ private:
     VkExtent2D extent_{};
     VkExtent2D fullExtent_{}; // the window's size; extent_ is smaller only with the dev switch N64_SWAP_SCALE
     std::atomic<uint32_t> wantW_{0}, wantH_{0}; // wantSize's, 0 = not known
+    std::atomic<uint32_t> triedW_{0}, triedH_{0}; // a wanted size built once and clamped to another
     std::vector<VkImage> images_;
     // Frames in flight = the core's sync indices. Fixed for the device's lifetime, since the core
     // sizes per-frame resources from the mask: swapchain rebuilds (fast-forward switches to
@@ -239,6 +247,8 @@ private:
     double qSumNs_ = 0; int qN_ = 0, lateN_ = 0; // pace log: present call -> display, slots missed (timingMutex_)
     uint64_t lastTargetNs_ = 0, desiredNs_ = 0;
     int64_t pacedNs_ = 0; // timed pacing's sleeps, for takePacedMs
+    bool pacedAhead_ = false; // paceAhead paced this frame already (run-ahead)
+    bool bfiIdle_ = false;    // black frame insertion is on but the screen has no spare refresh (updateSwapInterval's log)
     int noSleepRun_ = 0, reanchorN_ = 0; // timed pacing: frames in a row that started past their sleep; re-anchors made
     // N64_PACE_LOG=1 (dev): every 300 paced frames, the budget's parts and the acquire waits inside frames
     int64_t acqSumNs_ = 0, acqMaxNs_ = 0, sleepSumNs_ = 0; int acqN_ = 0, paceN_ = 0, noSleepN_ = 0; double budgetSum_ = 0, stepSumNs_ = 0;

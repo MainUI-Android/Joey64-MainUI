@@ -70,7 +70,7 @@ private const val TRIM_FOCUS = -1
 private val TRIM_TEXT = R.string.crop_trim to R.string.crop_trim_help
 
 /**
- * Trim the game's border (Joey 2026-11-12: "Have this trim as a setting option as well", on by default): A or ◀ ▶
+ * Trim the game's border (2026-11-12, on by default): A or ◀ ▶
  * turns it on and off. The core reports the black outside the part of the screen a game draws in (display_opts.h cutOf).
  */
 @Composable
@@ -142,7 +142,7 @@ private val STOCK_CROP_TRIM = intArrayOf(625, 541, 468, 583)
 private fun trimFractions(on: Boolean): FloatArray {
     if (!on) return FloatArray(4)
     val t = if (com.joeysretro.joey64.MainActivity.gameRunning) try { com.joeysretro.joey64.NativeBridge.viTrim() } catch (e: Throwable) { null }
-        else STOCK_CROP_TRIM
+        else if (com.joeysretro.joey64.BuildConfig.PLAY) null else STOCK_CROP_TRIM // Play: the drawn scene has no border
     if (t == null || t.size < 4) return FloatArray(4)
     val f = FloatArray(4) { t[it] / 10000f }
     return if (f[0] + f[2] >= 0.5f || f[1] + f[3] >= 0.5f) FloatArray(4) else f
@@ -272,7 +272,7 @@ internal fun CropPanel(saveName: String, onDone: () -> Unit) {
         showTrim(kept.on(VideoKey.Trim))
         try { com.joeysretro.joey64.video.GameCrop.send(gameCode, kept); com.joeysretro.joey64.NativeBridge.showAgain() } catch (e: LinkageError) {}
     } }
-    // The whole picture in the space left of the panel while it's up (Joey 2026-11-12: "Yes, shrink it"), so every
+    // The whole picture in the space left of the panel while it's up (2026-11-12), so every
     // edge the crop takes off shows; full size again when it closes.
     val density = androidx.compose.ui.platform.LocalDensity.current
     val window = (context as? android.app.Activity)?.window?.decorView

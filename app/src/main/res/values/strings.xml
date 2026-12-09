@@ -600,7 +600,7 @@
     <string name="driver_add">Add a driver…</string>
     <string name="driver_add_line">A driver .zip from this device (meta.json + .so)</string>
     <!-- %1$s the GPU ("Mali-G615"), or driver_another_gpu. -->
-    <string name="driver_add_off">Adreno GPUs only. This device has %1$s.</string>
+    <string name="driver_add_off">Adreno and Mali GPUs only. This device has %1$s.</string>
     <string name="driver_another_gpu">another GPU</string>
     <string name="driver_card_from">From</string>
     <string name="driver_card_file">Driver file</string>
@@ -781,6 +781,18 @@
     <!-- %1$s the room needed, %2$s the room free. -->
     <string name="texpack_short_smaller">Needs %1$s, %2$s free. Free up space, or add the smaller ones.</string>
     <string name="texpack_short">Needs %1$s, %2$s free. Free up space.</string>
+    <!-- %1$s the packs' size, %2$s the room free there, %3$s the data folder's storage ("SD card"); by how many packs. -->
+    <plurals name="texpack_add_note_file_place">
+        <item quantity="one">It goes to your data folder (%3$s): %1$s, %2$s free there. The file isn\'t changed, and it can be deleted once it\'s in.</item>
+        <item quantity="other">They go to your data folder (%3$s): %1$s, %2$s free there. The file isn\'t changed, and it can be deleted once they\'re in.</item>
+    </plurals>
+    <plurals name="texpack_add_note_folder_place">
+        <item quantity="one">It goes to your data folder (%3$s): %1$s, %2$s free there. The folder isn\'t changed, and it can be deleted once it\'s in.</item>
+        <item quantity="other">They go to your data folder (%3$s): %1$s, %2$s free there. The folder isn\'t changed, and it can be deleted once they\'re in.</item>
+    </plurals>
+    <!-- %1$s the packs' size, %2$s the room free in the data folder, %3$s its storage. -->
+    <string name="texpack_short_place">Needs %1$s in your data folder (%3$s), %2$s free there. Free up space.</string>
+    <string name="texpack_short_place_smaller">Needs %1$s in your data folder (%3$s), %2$s free there. Free up space, or add the smaller ones.</string>
     <!-- %1$s the packs' size, %2$s the room free; by how many packs. -->
     <plurals name="texpack_add_note_file">
         <item quantity="one">It\'s copied into Joey64\'s storage: %1$s, %2$s free. The file isn\'t changed, and it can be deleted once it\'s in.</item>
@@ -794,7 +806,10 @@
     <string name="texpack_left_out">Left out: %1$s</string>
     <!-- One thing left out and why: "notes.txt (not a pack)". -->
     <string name="texpack_left_out_item">%1$s (%2$s)</string>
-    <string name="texpack_add_them">Add them</string>
+    <plurals name="texpack_add_them">
+        <item quantity="one">Add it</item>
+        <item quantity="other">Add them</item>
+    </plurals>
     <plurals name="texpack_add_fit">
         <item quantity="one">Add the one that fits</item>
         <item quantity="other">Add the %1$d that fit</item>
@@ -1376,6 +1391,7 @@
     <string name="bios_cancel">Cancel</string>
     <string name="bios_needed_title">This game needs the 64DD BIOS</string>
     <string name="bios_needed_note">64DD disks start from the 64DD\'s own BIOS. Pick the folder with your Japan v1.2 file and Joey64 will keep a copy.</string>
+    <string name="bios_needed_note_dev">Development disks start from the development 64DD BIOS. Pick the folder with that file and Joey64 will keep a copy.</string>
     <!-- %1$s the cartridge: "F-Zero X (Japan)". -->
     <string name="bios_cart_none_in_folder">No %1$s in that folder</string>
     <string name="bios_cart_needed_title">This disk needs %1$s</string>
@@ -1603,8 +1619,10 @@
     <string name="reports_already_sending">Already sending</string>
     <string name="reports_report_id">Report ID</string>
     <string name="reports_new_id_made">New ID made</string>
-    <string name="reports_reset_value">"Reset  ›"</string>
-    <string name="reports_id_detail">A random number, not tied to you or this device</string>
+    <!-- Report ID's line (approved reportid mockup 2026-12-07): the ID is how a player asks for their reports to be deleted. -->
+    <string name="reports_id_line">To have your reports deleted, give us this ID · A copies it</string>
+    <string name="reports_make_new_id">Make a new ID</string>
+    <string name="reports_make_new_id_line">Reports after this can\'t be linked to the ones before</string>
     <string name="reports_ask_title">Help make Joey64 better?</string>
     <string name="reports_ask_text">Send reports on how games run on this device, games without box art, and crashes? Nothing about you, and you can turn it off any time in Settings › About.</string>
     <string name="reports_no_thanks">No thanks</string>
@@ -2953,6 +2971,12 @@
     <string name="saves_choice_continue_ask_detail">Asks each time.</string>
     <string name="saves_choice_continue_always">Always</string>
     <string name="saves_choice_continue_always_detail">Goes on from the auto save state.</string>
+    <string name="saves_row_continue_from">Continue from</string>
+    <string name="saves_continue_from_help">Which state Continue on Play goes on from when it is Always.</string>
+    <string name="saves_choice_from_auto">Auto save state</string>
+    <string name="saves_choice_from_auto_detail">Goes on from the auto save state made on exit.</string>
+    <string name="saves_choice_from_manual">Manual state</string>
+    <string name="saves_choice_from_manual_detail">Skips the auto save state; goes on from your last manual save state.</string>
 
     <!-- Settings › Saves › Back up saves (BackupWhen). -->
     <string name="saves_choice_backups_on_start">On start</string>
@@ -4321,4 +4345,9 @@
     <string name="texpack_the_file">The file</string>
     <string name="texpack_the_folder">the folder</string>
 
+    <string name="prepgfx_title">Preparing graphics</string>
+    <string name="prepgfx_text">Joey64 was updated, so this game\'s graphics are built again. This happens once per update; the next start skips it.</string>
+    <string name="prepgfx_count">%1$d of %2$d</string>
+    <string name="prepgfx_left">About %1$d s left</string>
+    <string name="prepgfx_starting">Starting</string>
 </resources>

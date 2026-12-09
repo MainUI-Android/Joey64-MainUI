@@ -117,7 +117,7 @@ class GameOverlay(private val activity: Activity, private val actions: PauseActi
             val store = remember { SettingsStore(context) }
             val settings by store.settings.collectAsState(initial = null)
             val s = screen
-            // The game screen's card popups share one window too (F2 step 2, Joey 2026-11-12), as in the launcher:
+            // The game screen's card popups share one window too (F2 step 2, 2026-11-12), as in the launcher:
             // the pause menu, the slot picker, Restart, the problem and netplay cards. A card that takes another's
             // place (NetPaused's B to the menu) keeps the window and its dim; full-screen pages keep their own.
             val popupHost = remember { com.joeysretro.joey64.launcher.components.PopupHost() }
@@ -199,7 +199,16 @@ class GameOverlay(private val activity: Activity, private val actions: PauseActi
         (s?.popupTheme ?: com.joeysretro.joey64.launcher.theme.PopupTheme.Dark).resolve(s?.theme ?: ThemeChoice.Dark)
 
     init {
-        activity.addContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // Inside a FocusSafeFrame, as the launcher's: a view-tree focus request that finds a Compose element gone is refused.
+        // MainActivity is a plain Activity, so the window has no view-tree owners: the frame, the window's content child, gets
+        // the overlay's, or the ComposeView's window recomposer (which looks upward from the content child) finds none.
+        activity.addContentView(com.joeysretro.joey64.launcher.components.FocusSafeFrame(activity).apply {
+            setViewTreeLifecycleOwner(owner)
+            setViewTreeSavedStateRegistryOwner(owner)
+            setViewTreeViewModelStoreOwner(owner)
+            addView(view)
+        },
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
     /** Shows [p] at Pop-up place (after the one showing, unless it's about the same thing). Main thread. */

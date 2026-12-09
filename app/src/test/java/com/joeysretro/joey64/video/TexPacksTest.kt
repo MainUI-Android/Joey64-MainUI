@@ -56,7 +56,7 @@ class TexPacksTest {
     }
 
     @Test fun htsAndHtcOfOneGameFoldIntoOne() {
-        // One pick with both (Joey 2026-11-29, "Fold into one"): the .hts is added, the .htc left out, whichever comes first.
+        // One pick with both (2026-11-29): the .hts is added, the .htc left out, whichever comes first.
         val packs = find(seen("Paper Mario/PAPER MARIO_HIRESTEXTURES.htc", 60), seen("PAPER MARIO_HIRESTEXTURES.hts", 61))
         val (add, out) = TexPacks.pickOrder(packs.sortedByDescending { it.htc }, emptyList())
         assertEquals(listOf(false), add.map { it.htc })
@@ -176,5 +176,17 @@ class TexPacksTest {
         assertEquals(setOf(0, 1, 2), TexPacks.fits(listOf(1, 2, 3), 6))
         assertEquals(emptySet<Int>(), TexPacks.fits(listOf(10, 20), 5))
         assertEquals(setOf(0, 2), TexPacks.fits(listOf(3, 5, 2), 6)) // smallest first: 2, then 3
+    }
+
+    @Test fun warmFileIsOnePerGameAndPack() {
+        val dir = java.nio.file.Files.createTempDirectory("warm").toFile()
+        val a = TexPack("a", "t", "GOLDENEYE", "GoldenEye HD", "GOLDENEYE_HIRESTEXTURES.hts", 1, false)
+        val f = TexPacks.warmFile(dir, a, "GOLDENEYE")
+        assertEquals(f, TexPacks.warmFile(dir, a, "GOLDENEYE"))
+        assertTrue(f.parentFile!!.isDirectory)
+        assertFalse(f == TexPacks.warmFile(dir, a.copy(size = 2), "GOLDENEYE")) // the pack changed
+        assertFalse(f == TexPacks.warmFile(dir, a.copy(id = "b"), "GOLDENEYE"))
+        assertFalse(f == TexPacks.warmFile(dir, a, "GOLDENEYE X"))
+        dir.deleteRecursively()
     }
 }

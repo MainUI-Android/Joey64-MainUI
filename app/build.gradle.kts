@@ -23,7 +23,7 @@ val keystoreProperties = Properties().apply {
     val file = rootProject.file("keystore.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
-// ScreenScraper's developer login (Joey's account; box art, BoxArt.kt), shipped as ES-DE ships its own: from
+// ScreenScraper's developer login (the project's account; box art, BoxArt.kt), shipped as ES-DE ships its own: from
 // local.properties (gitignored) `screenscraper.devId` / `screenscraper.devPassword`, XOR-scrambled into BuildConfig so the
 // APK holds no plain copy. Without them the build looks up no box art.
 val localProperties = Properties().apply {
@@ -98,14 +98,16 @@ android {
         // MainUI-Android build: installs beside the official app (CI sets the version).
         applicationIdSuffix = ".mainui"
         minSdk = 29
-        // Android 16 (API 36), Google Play's minimum since 2026-08-31 (Joey64 isn't on Play; kept, Joey 2026-11-16).
+        // Google Play: new apps and updates target Android 16 (API 36) since 2026-08-31.
         targetSdk = 36
-        versionCode = System.getenv("MAINUI_VERSION_CODE")?.toInt() ?: 22
-        versionName = System.getenv("MAINUI_VERSION_NAME") ?: "0.2.13"
+        versionCode = System.getenv("MAINUI_VERSION_CODE")?.toInt() ?: 23
+        versionName = System.getenv("MAINUI_VERSION_NAME") ?: "0.2.14"
         ndk { abiFilters += "arm64-v8a" }
-        // 16 KB page alignment for the host and the driver hooks (devices with 16 KB pages can't load 4 KB-aligned
-        // libraries; NDK 27 still links at 4 KB by default). The core and librashader get theirs in their own builds.
+        // 16 KB page alignment for the host and the driver hooks (Google Play rejects 4 KB-aligned libraries; NDK 27
+        // still links at 4 KB by default). The core and librashader get theirs in their own builds.
         externalNativeBuild { cmake { cppFlags += "-std=c++17"; arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
+        // The Google Play build (build type "play"): no GitHub updater, no install permission (src/play/AndroidManifest.xml).
+        buildConfigField("boolean", "PLAY", "false")
         buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
         buildConfigField("boolean", "GIT_DIRTY", "$gitDirty")
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
@@ -147,6 +149,13 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (keystoreProperties.containsKey("storeFile")) signingConfig = signingConfigs.getByName("release")
         }
+        // Google Play (2026-11-16): the release build without the GitHub updater, which Play doesn't
+        // allow (an app updates only through Play). ./gradlew bundlePlay makes the .aab.
+        create("play") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "PLAY", "true")
+        }
         debug {
             // Languages (issue #10): debug builds carry the en-XA / ar-XB pseudo-locales, so text still in Kotlin
             // shows up as plain English beside the accented strings.xml text, and long/RTL layouts can be checked.
@@ -159,6 +168,10 @@ android {
     androidResources { generateLocaleConfig = true }
     lint { disable += "MissingTranslation" }
     sourceSets["main"].assets.srcDir(buildInfoAssets)
+    // The Settings previews' stock pictures (assets/previews, frames of N64 games we captured) are in the GitHub builds
+    // only: the Google Play build shows no games (2026-12-07), its previews use
+    // LookPreview.builtIn's drawn scene.
+    for (bt in listOf("debug", "release")) sourceSets[bt].assets.srcDir("src/previews/assets")
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     packaging { jniLibs { useLegacyPackaging = true } } // core .so must be extracted for dlopen
     compileOptions {
@@ -193,10 +206,10 @@ dependencies {
 
 dependencies {
     // .7z ROMs (RomFiles): Apache Commons Compress (Apache-2.0; pulls commons-io and commons-lang3, Apache-2.0) and
-    // XZ for Java (public domain, 0BSD) for its LZMA/LZMA2 decoders. Joey's go 2026-11-06.
+    // XZ for Java (public domain, 0BSD) for its LZMA/LZMA2 decoders. Approved 2026-11-06.
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.tukaani:xz:1.10")
 }
 
 tasks.named("preBuild") { dependsOn(copyCoreVersion) }
-afterEvaluate { tasks.named("preReleaseBuild") { dependsOn(checkBundledFiles) } }
+afterEvaluate { listOf("preReleaseBuild", "prePlayBuild").forEach { tasks.named(it) { dependsOn(checkBundledFiles) } } }

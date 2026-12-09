@@ -20,7 +20,7 @@ import com.joeysretro.joey64.launcher.storage.DataKind
  *
  * A .hts is handed to the core as it is: the game screen opens it through the folder's grant and puts a link
  * `<name>_HIRESTEXTURES.hts` -> `/proc/self/fd/<n>` in a folder of its own ([prepare]). A folder of PNGs can't go that
- * way (Joey 2026-11-15, "Convert once"): its PNGs are copied into Joey64's storage once ([convert]), the core builds the
+ * way (2026-11-15): its PNGs are copied into Joey64's storage once ([convert]), the core builds the
  * .hts from them at the game's next start (GLideN64's own cache dump, written entry by entry), and the PNG copy goes once
  * that .hts is whole ([finishConversions]).
  */
@@ -38,7 +38,7 @@ data class TexPack(
     val size: Long,
     /** A folder of PNGs (needs converting once). */
     val png: Boolean,
-    /** A .htc, GLideN64's zlib cache (queue 5ab, Joey 2026-11-28): converted once into a .hts, entry by entry. */
+    /** A .htc, GLideN64's zlib cache (queue 5ab, 2026-11-28): converted once into a .hts, entry by entry. */
     val htc: Boolean = false,
     /**
      * In a .zip or .7z (queue 5t): the archive's document URI. Then [id] is "<archive URI>!<entry>", [file] the entry's
@@ -56,7 +56,7 @@ data class TexPack(
     /** When it was added (ms), 0 when unknown. */
     val addedAt: Long = 0,
     /**
-     * Its .hts's name in the data folder's `textures/` (Joey 2026-12-07: "textures should go with the chosen folder into
+     * Its .hts's name in the data folder's `textures/` (2026-12-07: "textures should go with the chosen folder into
      * the textures folder, and like box art, get found by new installs"): made or copied in conv/, then moved there, and
      * played from there. Null while it's still in conv/ (or always, with no data folder picked and nothing moved back).
      */
@@ -172,7 +172,7 @@ object TexPacks {
     fun same(a: TexPack, b: TexPack) = a.packName.equals(b.packName, ignoreCase = true) && a.size == b.size
 
     /**
-     * A .hts and a .htc of one game (Joey 2026-11-29, "Fold into one"): the same pack in GLideN64's two forms, so only one
+     * A .hts and a .htc of one game (2026-11-29): the same pack in GLideN64's two forms, so only one
      * is added. A pick's .hts goes in before its .htc ([pickOrder]); one already added keeps its place.
      */
     fun twin(a: TexPack, b: TexPack) = !a.png && !b.png && a.htc != b.htc && a.packName.equals(b.packName, ignoreCase = true)
@@ -249,10 +249,22 @@ object TexPacks {
      * devices (they report ~7.3-7.6 GB), else the core's 256. 5u, Odin 3 Portal 2026-11-28, Mario Kart 64 with an
      * 11.2 GB pack: at 256 MB the races' textures didn't fit and replacements used 8 frames before were evicted over and
      * over (3443 in 2 minutes, flickering between the pack's and the N64's); 512 with the core's row reclaim: 383.
-     * Since 2026-12-06 (Joey: "1 GB where allowed", "Grow as needed") this is a cap: the core starts the image at
+     * Since 2026-12-06 this is a cap: the core starts the image at
      * 128 MB and grows it in 128 MB steps only when what was drawn in the last 10 s doesn't fit. 12 GB devices
      * (they report ~11.2 GB) get 1 GB where the GPU allows a 16384-wide image, else the core keeps 512.
      */
+    /**
+     * The core's warm-up list for [pack] played as [romName] (N64_RDP_TEXPACK_WARM; 2026-12-08: texture packs warm up
+     * the way the pipeline lists do): the replacements this device's plays asked for, loaded before the first frame of the
+     * next play. One file per game and pack in app storage (`files/video/texpacks/warm/`); a pack whose file or size
+     * changed gets a new list.
+     */
+    fun warmFile(filesDir: File, pack: TexPack, romName: String): File {
+        val d = java.security.MessageDigest.getInstance("SHA-1")
+            .digest("${pack.id}|${pack.size}|$romName".toByteArray()).joinToString("") { "%02x".format(it) }.take(20)
+        return File(File(filesDir, "video/texpacks/warm").apply { mkdirs() }, "$d.bin")
+    }
+
     fun bufferMb(totalMemMb: Long): Int = when {
         totalMemMb >= 10_500 -> 1024
         totalMemMb >= 7000 -> 512
@@ -286,7 +298,19 @@ class TexPackStore(private val context: Context) {
      * a folder picked before 5ad, its .hts packs read where they are.
      */
     data class Look(val uri: String, val name: String, val file: Boolean, val packs: List<TexPack>, val needs: List<Long>, val free: Long,
-                    val leftOut: List<Pair<String, TexFail>>, val old: Boolean = false)
+                    val leftOut: List<Pair<String, TexFail>>, val old: Boolean = false,
+                    /** A picked data folder, where each pack ends up (textures/): its storage's name, and the room free there (null: unknown). */
+                    val place: String? = null, val placeFree: Long? = null) {
+        /** The packs at [idx] need more than the data folder has free (they're made here, then moved there at their size). */
+        fun placeShort(idx: Collection<Int>): Boolean = place != null && placeFree != null && idx.sumOf { packs[it].size } > placeFree
+    }
+
+    /** The picked data folder's storage name and free room, or null with Joey64's own storage (item 15, 2026-12-08). */
+    private fun dataPlace(): Pair<String, Long?>? {
+        val tree = com.joeysretro.joey64.launcher.storage.DataFolders.treeUri(context) ?: return null
+        val p = try { com.joeysretro.joey64.saves.NoSpace.placeOf(context, android.net.Uri.parse(tree)) } catch (e: Exception) { return null }
+        return p.name to p.free
+    }
 
     /**
      * Looks through a picked folder (or, [file], a picked file) for packs, as the scans did: .hts, .htc, folders of PNGs, and
@@ -350,7 +374,8 @@ class TexPackStore(private val context: Context) {
         // A .htc folded into its .hts from the same pick (one archive holding both) isn't named: that file is being added.
         for (p in dupes) if (packs.none { it.source == p.source } && leftOut.none { it.first == p.source }) leftOut.add(p.source to TexFail(TexFail.Reason.AlreadyAdded))
         JLog.i(TAG, "texture packs: ${packs.size} to add from $name" + if (leftOut.isEmpty()) "" else ", left out: ${leftOut.joinToString { it.first + " (" + it.second + ")" }}")
-        return Look(key, name, file, packs, packs.map { room(it).first }, freeSpace(), leftOut)
+        val dp = dataPlace()
+        return Look(key, name, file, packs, packs.map { room(it).first }, freeSpace(), leftOut, place = dp?.first, placeFree = dp?.second)
     }
 
     /**
@@ -401,7 +426,9 @@ class TexPackStore(private val context: Context) {
         val list = folders().mapNotNull { f -> index.filter { it.folder == f.uri && !it.converts }.takeIf { it.isNotEmpty() }?.let { f to it } }
         if (list.isEmpty()) return emptyList()
         val free = freeSpace()
-        return list.map { (f, packs) -> Look(f.uri, f.name, f.file, packs, packs.map { it.size + (64L shl 20) }, free, emptyList(), old = true) }
+        val dp = dataPlace()
+        return list.map { (f, packs) -> Look(f.uri, f.name, f.file, packs, packs.map { it.size + (64L shl 20) }, free, emptyList(), old = true,
+            place = dp?.first, placeFree = dp?.second) }
     }
 
     /**
@@ -465,7 +492,7 @@ class TexPackStore(private val context: Context) {
         (0 until a.length()).mapNotNull { i -> try { TexPack.of(a.getJSONObject(i)) } catch (e: Exception) { null } }
     }
 
-    // ---- PNG packs: converted once (Joey 2026-11-15) -------------------------------------------------------------
+    // ---- PNG packs: converted once (2026-11-15) -------------------------------------------------------------
 
     /** A PNG pack's conversion folder (by its document id, so two packs for one game don't share it). */
     fun convDir(p: TexPack): File = File(dir, "conv/" + Integer.toHexString(p.id.hashCode()) + "-" + com.joeysretro.joey64.controls.ControlsStore.safe(p.packName))
@@ -686,7 +713,7 @@ class TexPackStore(private val context: Context) {
         return NotReady(if (p.copies && p.kept == null) Why.NotCopied else why)
     }
 
-    // ---- The data folder's textures/ (Joey 2026-12-07) -------------------------------------------------------------
+    // ---- The data folder's textures/ (2026-12-07) -------------------------------------------------------------
 
     /** The made .hts's name and size, wherever it is (textures/ or conv/), or null before it's made. */
     fun made(p: TexPack): Pair<String, Long>? = p.kept?.let { it to p.size } ?: converted(p)?.takeIf { TexPacks.htsWhole(it) }?.let { it.name to it.length() }
@@ -777,7 +804,7 @@ class TexPackStore(private val context: Context) {
         heldFd = null
     }
 
-    /** [p]'s picture with it ("pack") or the game's own ("own"); taken in play (Joey 2026-11-15). By pack, so two packs for one game keep their own. */
+    /** [p]'s picture with it ("pack") or the game's own ("own"); taken in play (2026-11-15). By pack, so two packs for one game keep their own. */
     fun shot(p: TexPack, which: String) = File(shots, Integer.toHexString(p.id.hashCode()) + "-" +
         com.joeysretro.joey64.controls.ControlsStore.safe(p.packName) + "-" + which + ".png")
 

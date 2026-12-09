@@ -94,7 +94,7 @@ fun VideoTab(target: String?, onHints: (List<Hint>) -> Unit, onControl: (((Contr
     val v = VideoSettings.resolve(all, own)
     val startRow = when {
         start == null -> "res"
-        // The Advanced rows are on the tab since 2026-11-13 (Joey: "we dont need a popup for renderer driver pacing").
+        // The Advanced rows are on the tab since 2026-11-13.
         start == "adv:renderer" -> "rend"
         start == "adv:driver" -> "drv"
         start == "adv:pacing" -> "pace"
@@ -163,7 +163,7 @@ fun VideoTab(target: String?, onHints: (List<Hint>) -> Unit, onControl: (((Contr
         val key = if (k == ExtraKind.Widescreen) VideoKey.Widescreen else VideoKey.Fps
         val x = extras
         return when {
-            hardcore && k == ExtraKind.Fps -> words.get(R.string.video_off_in_hardcore) to false // widescreen stays in Hardcore (Joey 2026-11-16)
+            hardcore && k == ExtraKind.Fps -> words.get(R.string.video_off_in_hardcore) to false // widescreen stays in Hardcore (2026-11-16)
             target == null -> VideoChoices.label(words, key, v[key]) to true
             x == null -> "" to false
             x.of(k).isEmpty() -> words.get(R.string.video_none_for_game) to false
@@ -299,9 +299,9 @@ fun VideoTab(target: String?, onHints: (List<Hint>) -> Unit, onControl: (((Contr
     val resNoteId = remember { com.joeysretro.joey64.video.ResNote.of(context) }
     val resNote = resNoteId?.let { stringResource(it) }
     val lowRam = remember { com.joeysretro.joey64.video.ResNote.lowRam(context) }
-    // A RetroArch preset that takes the source size plays the game at Native (Joey 2026-12-06): the Resolution row says so.
+    // A RetroArch preset that takes the source size plays the game at Native (2026-12-06): the Resolution row says so.
     val slangNative = remember(v[VideoKey.Shader]) { com.joeysretro.joey64.video.SlangStore(context).wantsNative(v[VideoKey.Shader]) }
-    // 8 Gen 2's note: "Use 2x and the Sharp look" sets both (approved resnote2 A, Joey 2026-11-17), hidden once they're set.
+    // 8 Gen 2's note: "Use 2x and the Sharp look" sets both (approved resnote2 A, 2026-11-17), hidden once they're set.
     val sharpLink = if (com.joeysretro.joey64.video.ResNote.sharpLink(resNoteId, v[VideoKey.Resolution], v.look))
         stringResource(com.joeysretro.joey64.video.ResNote.SHARP_LINK) to { set(mapOf(VideoKey.Resolution to "2") + VideoSettings.LOOKS.getValue("sharp")) } else null
     val speedTried = remember { speedTried(context) }
@@ -332,8 +332,8 @@ fun VideoTab(target: String?, onHints: (List<Hint>) -> Unit, onControl: (((Contr
                 com.joeysretro.joey64.launcher.components.PanelChoice(it.label(words), bad ?: already ?: fastest ?: it.detail(words), it.value == v[VideoKey.Driver],
                     it.experimental, detailWarn = bad != null, section = if (i == firstUser) words.get(R.string.video_added_by_you) else null,
                     value = if (user) words.get(R.string.video_added) else null)
-            } + com.joeysretro.joey64.launcher.components.PanelChoice(words.get(ADD_DRIVER),
-                if (drvAdreno.first) words.get(ADD_DRIVER_LINE) else addDriverOff(words, drvAdreno.second), enabled = drvAdreno.first, lock = !drvAdreno.first)
+            } + (if (!com.joeysretro.joey64.video.UserDrivers.allowed) emptyList() else listOf(com.joeysretro.joey64.launcher.components.PanelChoice(words.get(ADD_DRIVER),
+                if (drvAdreno.first) words.get(ADD_DRIVER_LINE) else addDriverOff(words, drvAdreno.second), enabled = drvAdreno.first, lock = !drvAdreno.first)))
             com.joeysretro.joey64.launcher.components.PanelInfo(title, help, choices = rows,
                 landAt = drvLand?.let { l -> if (l == DRV_ADD_ROW) chs.size else chs.indexOfFirst { it.value == l }.takeIf { it >= 0 } }) { i ->
                 drvLand = null
@@ -452,7 +452,7 @@ fun VideoTab(target: String?, onHints: (List<Hint>) -> Unit, onControl: (((Contr
                 sideways = true, dot = dot(VideoKey.Bfi), experimental = true,
                 onFocused = { if (it) focused = "bfi" }) { if (!panel.enter()) popup = VPopup.Choice(VideoKey.Bfi, row = "bfi") }
             SectionLabel(stringResource(R.string.video_section_advanced))
-            // On the tab, each with its choices in the panel (Joey 2026-11-13; they were a popup of their own).
+            // On the tab, each with its choices in the panel (2026-11-13; they were a popup of their own).
             fun auto(k: VideoKey, pick: String?) = if (v[k] == "auto" && pick != null) words.get(R.string.video_auto_pick, pick) else VideoChoices.label(words, k, v[k])
             val renderer = when (lastPick(context, "auto_renderer")) { "parallel" -> "parallel-RDP"; "gliden64" -> "GLideN64"; else -> null }
             val driver = when (val d = lastPick(context, "driver")) { "system" -> stringResource(R.string.video_driver_system); "custom" -> stringResource(R.string.video_driver_your_own)
@@ -726,7 +726,8 @@ private fun ChoicePopup(k: VideoKey, current: String, sub: String? = null, noteA
             }
             if (k == VideoKey.Orientation && note != null) PopupNote(note)
             // Queue 5k: Add a driver…, always last; greyed with a lock off Adreno (screen 6).
-            if (k == VideoKey.Driver) JoeyRow(stringResource(ADD_DRIVER), Modifier.initialFocus(land == DRV_ADD_ROW), detail = if (onAddDriver != null) stringResource(ADD_DRIVER_LINE) else addDriverOff(words, addDriverOff),
+            // Not in the Google Play build (UserDrivers.allowed).
+            if (k == VideoKey.Driver && com.joeysretro.joey64.video.UserDrivers.allowed) JoeyRow(stringResource(ADD_DRIVER), Modifier.initialFocus(land == DRV_ADD_ROW), detail = if (onAddDriver != null) stringResource(ADD_DRIVER_LINE) else addDriverOff(words, addDriverOff),
                 enabled = onAddDriver != null, lock = onAddDriver == null) { onAddDriver?.invoke() }
             }
         }

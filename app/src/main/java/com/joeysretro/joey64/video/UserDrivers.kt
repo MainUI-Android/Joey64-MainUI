@@ -17,7 +17,8 @@ import java.util.zip.ZipInputStream
  * (meta.json + the driver's .so) picked with Android's file picker, checked, and copied into
  * `files/gpu_driver/user/<key>/` with an `info.json` (where it came from, when, the .so's md5). Settings › Video ›
  * GPU driver stores one as "user:<key>"; the game screen loads it like a bundled driver, with the same check that
- * it loads and can run parallel-RDP. Adreno only (the picker's row is greyed on other GPUs).
+ * it loads and can run parallel-RDP. Adreno and Mali (2026-12-08; Mali has its own
+ * drivers, malisx2 and PanVK); the picker's row is greyed on other GPUs.
  */
 data class UserDriver(
     val key: String,
@@ -51,7 +52,12 @@ object UserDrivers {
 
     fun dir(context: Context) = File(context.filesDir, "gpu_driver/user")
 
+    /** The Google Play build has no Add a driver (2026-12-07: Play doesn't allow code from outside Play, and
+     *  Joey64 gets its own driver): no user driver is listed, loaded or added there. */
+    val allowed: Boolean get() = !com.joeysretro.joey64.BuildConfig.PLAY
+
     fun load(context: Context): List<UserDriver> {
+        if (!allowed) { listed = emptyList(); return emptyList() }
         val out = dir(context).listFiles { f -> f.isDirectory && !f.name.startsWith(".") }?.mapNotNull { read(it) }
             ?.sortedBy { it.addedAt } ?: emptyList()
         listed = out
@@ -59,7 +65,7 @@ object UserDrivers {
     }
 
     fun byValue(context: Context, value: String?): UserDriver? {
-        if (value == null || !value.startsWith(UserDriver.PREFIX)) return null
+        if (!allowed || value == null || !value.startsWith(UserDriver.PREFIX)) return null
         return read(File(dir(context), value.removePrefix(UserDriver.PREFIX)))
     }
 
@@ -102,8 +108,9 @@ object UserDrivers {
 
     /** Reads the picked [uri] once (no access kept), checks it and copies it in. Not on the main thread. */
     fun add(context: Context, uri: Uri, sdk: Int = android.os.Build.VERSION.SDK_INT): Result {
-        val cr = context.contentResolver
         val words = ContextWords(context)
+        if (!allowed) return Result.Bad(uri.lastPathSegment ?: "", words.get(R.string.driver_check_unreadable))
+        val cr = context.contentResolver
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: words.get(R.string.driver_check_the_file)
         var size = -1L
         try {
@@ -128,7 +135,8 @@ object UserDrivers {
         }
         if (r !is Ok) { tmp.deleteRecursively(); return (r as? Result) ?: Result.Bad(name, words.get(R.string.driver_check_unreadable)) }
         load(context).firstOrNull { it.md5 == r.md5 }?.let { tmp.deleteRecursively(); return Result.Already(it) }
-        File(tmp, "info.json").writeText(JSONObject().put("from", name).put("addedAt", System.currentTimeMillis()).put("md5", r.md5).toString())
+        File(tmp, "info.json").writeText(JSONObject().put("from", name).put("addedAt", System.currentTimeMillis()).put("md5", r.md5)
+            .apply { vendor(context)?.let { put("vendor", it) } }.toString())
         val dst = File(root, r.md5.take(10))
         dst.deleteRecursively()
         if (!tmp.renameTo(dst)) { tmp.deleteRecursively(); return Result.Bad(name, words.get(R.string.driver_check_not_copied)) }
@@ -218,13 +226,21 @@ object UserDrivers {
         JLog.i(TAG, "user driver removed: ${d.name} ${d.version}")
     }
 
-    /** Whether this device can add one (Adreno; true when the GPU isn't known yet). [gpu] is "Mali-G57" etc. for the greyed line. */
+    /** This device's GPU vendor for added drivers, "adreno" or "mali"; null when not known yet or another. */
+    fun vendor(context: Context): String? {
+        val key = context.getSharedPreferences("device", Context.MODE_PRIVATE).getString("gpu_family", null)
+            ?: try { File("/sys/class/kgsl/kgsl-3d0/gpu_model").takeIf { it.exists() }?.let { "adreno" } } catch (e: Exception) { null }
+            ?: return null
+        return when { key.startsWith("adreno") -> "adreno"; key.startsWith("mali") -> "mali"; else -> null }
+    }
+
+    /** Whether this device can add one (Adreno or Mali; true when the GPU isn't known yet). [gpu] names another GPU for the greyed line. */
     fun adreno(context: Context): Pair<Boolean, String?> {
         val words = ContextWords(context)
         val key = context.getSharedPreferences("device", Context.MODE_PRIVATE).getString("gpu_family", null)
             ?: try { File("/sys/class/kgsl/kgsl-3d0/gpu_model").takeIf { it.exists() }?.let { "adreno" } } catch (e: Exception) { null }
             ?: return true to null
-        if (key.startsWith("adreno")) return true to null
+        if (key.startsWith("adreno") || key.startsWith("mali")) return true to null
         val gpu = Regex("""mali(\d+)""").find(key)?.let { words.get(R.string.driver_check_mali_g, it.groupValues[1]) } ?: if (key.startsWith("mali")) words.get(R.string.driver_check_mali) else null
         return false to gpu
     }

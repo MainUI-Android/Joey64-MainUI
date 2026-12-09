@@ -2,6 +2,7 @@ package com.joeysretro.joey64.staterequest
 
 import android.content.Context
 import com.joeysretro.joey64.JLog
+import com.joeysretro.joey64.launcher.storage.FileCopy.readNBytesCompat
 import com.joeysretro.joey64.launcher.update.AppUpdates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,7 +16,7 @@ import java.util.zip.GZIPOutputStream
 /**
  * The states players said Yes to ([StateRequests.answer]), sent in the background with retry. Each Yes is a folder in
  * `files/staterequests/outbox/`: item.json (md5, kind, app version, tries, next try), `state` (the ring's raw state
- * wrapped as RetroArch keeps states, RZIP + RASTATE: 16.8 MB raw, about 2 MB) and `save.gz` (the game's .srm, gzipped). [maybeSend] posts them,
+ * wrapped as RetroArch keeps states, streamed by [com.joeysretro.joey64.states.StateFormat.wrapFile], RZIP + RASTATE: 16.8 MB raw, about 2 MB) and `save.gz` (the game's .srm, gzipped). [maybeSend] posts them,
  * oldest first, to the reports server's POST /v1/state (multipart; 204 taken). 429 waits as long as Retry-After says;
  * offline, busy or a 5xx (503: the server's wanted list didn't load) waits longer each time (1 min, doubling, up to a
  * day), or as long as its Retry-After says; 404 "not wanted" and 410 (it has enough) drop it and stop the asks for
@@ -41,7 +42,8 @@ object StateUpload {
         val part = File(box, item.name + ".part")
         return try {
             part.deleteRecursively(); part.mkdirs()
-            File(part, "state").writeBytes(com.joeysretro.joey64.states.StateFormat.wrap(state.readBytes()))
+            // Streamed: wrap(readBytes()) held ~50 MB of copies and ran out of memory on a 192 MB heap (0.2.13 player crash).
+            com.joeysretro.joey64.states.StateFormat.wrapFile(state, File(part, "state"))
             val save = saveName?.let { File(File(ctx.filesDir, "saves"), "$it.srm") }
             if (save != null && save.isFile) GZIPOutputStream(File(part, "save.gz").outputStream()).use { out -> save.inputStream().use { it.copyTo(out) } }
             File(part, "item.json").writeText(JSONObject().put("md5", ask.wanted.md5).put("kind", ask.wanted.kind.name.lowercase())
@@ -53,6 +55,9 @@ object StateUpload {
             true
         } catch (e: IOException) {
             JLog.w(TAG, "state request: not queued ($e)"); part.deleteRecursively(); false
+        } catch (e: OutOfMemoryError) {
+            // A Yes must never end the app: it's dropped and the game can be asked about again.
+            JLog.w(TAG, "state request: not queued (out of memory)"); part.deleteRecursively(); false
         }
     }
 
@@ -151,7 +156,7 @@ object StateUpload {
                 out.write("--$BOUNDARY--\r\n".toByteArray())
             }
             val code = c.responseCode
-            val body = try { (if (code >= 400) c.errorStream else c.inputStream)?.use { s -> String(s.readNBytes(64)) }.orEmpty() }
+            val body = try { (if (code >= 400) c.errorStream else c.inputStream)?.use { s -> ByteArray(64).let { b -> String(b, 0, s.readNBytesCompat(b)) } }.orEmpty() }
                 catch (e: IOException) { "" }
             Triple(code, c.getHeaderField("Retry-After")?.trim()?.toLongOrNull(), body)
         } catch (e: IOException) {

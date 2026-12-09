@@ -92,6 +92,12 @@ object BiosImport {
         return listOf("IPL_JPN.n64", "IPL.n64").any { try { space.exists(listOf(BiosSync.DIR, it)) } catch (e: Exception) { false } }
     }
 
+    /** A development disk starts from IPL_DEV.n64, else IPL.n64 (the core never tries IPL_JPN.n64 for one: a41be3e). */
+    fun readyForDevelopment(context: Context): Boolean {
+        val space = DataFolders.current(context).space
+        return listOf("IPL_DEV.n64", "IPL.n64").any { try { space.exists(listOf(BiosSync.DIR, it)) } catch (e: Exception) { false } }
+    }
+
     fun ready(context: Context): Boolean {
         val space = DataFolders.current(context).space
         return BiosSync.IPL_NAMES.any { try { space.exists(listOf(BiosSync.DIR, it)) } catch (e: Exception) { false } }
@@ -101,7 +107,7 @@ object BiosImport {
     private const val MAX_FILE = 16L * 1024 * 1024
 
     /**
-     * The folder the user picked (Joey 2026-11-07: pick a folder, Joey64 searches it): every file in it and in its
+     * The folder the user picked (2026-11-07: pick a folder, Joey64 searches it): every file in it and in its
      * folders two levels down, up to [MAX_FILE], goes through [import]. The folder's grant isn't kept: it's read now.
      */
     fun importFolder(context: Context, tree: Uri): List<Ipl> {

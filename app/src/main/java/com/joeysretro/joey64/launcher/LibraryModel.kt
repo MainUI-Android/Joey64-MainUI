@@ -86,7 +86,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
      * A game started from the library whose play isn't written yet (its id, and when it counts as played), so the list
      * already has it where the play puts it (Recently played: first) while the library is hidden behind it, and when a
      * game started the launcher again in a new process. Done only once the play was written, on return, the library
-     * showed the old order for a few frames and the highlight jumped to the game's new place (Joey 2026-12-06, Thor;
+     * showed the old order for a few frames and the highlight jumped to the game's new place (2026-12-06, Thor;
      * Odin 2 Portal recordings: Cruis'n USA lit in row 2 for 4 frames, then first). The play written later is newer.
      */
     private val _playing = MutableStateFlow(plays.takeIf { it.contains("game") }?.let { it.getLong("game", 0) to it.getLong("wall", 0) })
@@ -136,7 +136,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         set(value) { saved[KEY_FOCUS] = value }
     /**
      * Search was opened from the Library's Search chip (A or Y with the chip focused), not from a tile: B on Search
-     * lands back on the chip, else on the tile (Joey 2026-11-12: Search off the bar, a chip by All games).
+     * lands back on the chip, else on the tile (2026-11-12: Search off the bar, a chip by All games).
      */
     var searchFromChip = false
     /** B on the grid (approved Back order): the grid goes back to the top as focus moves to the bar. */
@@ -444,8 +444,8 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
                     JLog.i(TAG, "${game.title} didn't start (its $code cartridge didn't unpack): asking for it")
                     _needsCart.value = NeedsCart(game, code, failed.intent.getStringExtra(com.joeysretro.joey64.MainActivity.EXTRA_LOAD_STATE))
                 } else if (failed.need == GameStartFailed.Need.Bios) {
-                    JLog.i(TAG, "${game.title} didn't start (no IPL for its region): asking for the 64DD BIOS")
-                    _needsBios.value = NeedsBios(game, failed.intent, failedStart = true)
+                    JLog.i(TAG, "${game.title} didn't start (no IPL for " + (if (failed.development) "a development disk" else "its region") + "): asking for the 64DD BIOS")
+                    _needsBios.value = NeedsBios(game, failed.intent, failedStart = true, development = failed.development)
                 } else if (failed.need in NET_ENDS) {
                     JLog.i(TAG, "${game.title}: netplay ended (${failed.need.name}): saying so")
                     _netEnded.value = NetEnded(failed.need, game,
@@ -690,7 +690,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
     private fun minutesBefore(app: Application, saveName: String, savedAt: Long): Int {
         val kept = app.getSharedPreferences("recovery", android.content.Context.MODE_PRIVATE)
         fun keptFor(suffix: String) = kept.getLong("closed_at$suffix", 0L).takeIf { it > 0 && kept.getLong("saved_at$suffix", 0L) == savedAt }
-        val closedAt = keptFor(":$saveName") ?: keptFor("") ?: try {
+        val closedAt = keptFor(":$saveName") ?: keptFor("") ?: if (android.os.Build.VERSION.SDK_INT < 30) null else try {
             app.getSystemService(android.app.ActivityManager::class.java)
                 ?.getHistoricalProcessExitReasons(app.packageName, 0, 0)
                 ?.map { it.timestamp }?.filter { it >= savedAt }?.minOrNull()
@@ -721,7 +721,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         val focus: Int? = null)
     private val _askContinue = MutableStateFlow<AskContinue?>(null)
     /**
-     * A state request to put to the player (StateRequests.check after a session): the popup is Joey's to design, so
+     * A state request to put to the player (StateRequests.check after a session): the popup waits on a design, so
      * nothing shows this yet. [stateAnswered] takes the answer.
      */
     private val _askState = MutableStateFlow<com.joeysretro.joey64.staterequest.StateRequests.Ask?>(null)
@@ -765,14 +765,24 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         if (starting) return
         viewModelScope.launch {
             val app = getApplication<Application>()
-            val how = withContext(Dispatchers.IO) { com.joeysretro.joey64.saves.SavesStore(app).read().continueOnPlay }
+            val opts = withContext(Dispatchers.IO) { com.joeysretro.joey64.saves.SavesStore(app).read() }
+            val how = opts.continueOnPlay
             val states = if (how == com.joeysretro.joey64.saves.ContinueOnPlay.Never) emptyList()
                 else withContext(Dispatchers.IO) { launcher.saveNameFor(game)?.let { carryOnStates(GameStates(app, it).slotFiles()) }.orEmpty() }
-            val quit = states.any { it.slot == StateSlots.AUTO }
             when {
                 // No states at all: Play starts at once (approved E4 screen 4).
                 states.isEmpty() -> play(game, null, start)
-                how == com.joeysretro.joey64.saves.ContinueOnPlay.Always -> play(game, if (quit) com.joeysretro.joey64.MainActivity.STATE_AUTO else null, start)
+                how == com.joeysretro.joey64.saves.ContinueOnPlay.Always -> {
+                    val slot = alwaysSlot(states, opts.continueFrom)
+                    JLog.i(TAG, "Continue on Play (Always, from ${opts.continueFrom.name}): ${slot?.let { "slot $it" } ?: "no state, fresh"}")
+                    when {
+                        slot == null -> play(game, null, start)
+                        slot == StateSlots.AUTO -> play(game, com.joeysretro.joey64.MainActivity.STATE_AUTO, start)
+                        // A manual state with Hardcore wanted asks "Play from this state?" as the popup's pick does.
+                        com.joeysretro.joey64.achievements.RaHardcore.wanted(app) -> _askHardcoreState.value = AskHardcoreState(AskContinue(game, states), slot, null)
+                        else -> play(game, com.joeysretro.joey64.MainActivity.STATE_SLOT + slot, start)
+                    }
+                }
                 else -> _askContinue.value = AskContinue(game, states)
             }
         }
@@ -829,10 +839,10 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
         }
     }
 
-    // ---- reports (approved reports mockup, version A, Joey 2026-11-08) ---------------------------------
+    // ---- reports (approved reports mockup, version A, 2026-11-08) ---------------------------------
 
     private val _askReports = MutableStateFlow(false)
-    /** "Help make Joey64 better?": once, when the library first shows (Joey 2026-11-11; it was the first time a game
+    /** "Help make Joey64 better?": once, when the library first shows (2026-11-11; it was the first time a game
      *  ended). Set at every launcher resume until answered; LibraryScreen shows it only once setup is done. */
     val askReports: StateFlow<Boolean> = _askReports
 
@@ -1135,9 +1145,10 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
     /**
      * A 64DD disk's Play with no 64DD BIOS in the data folder's bios/ (approved 2026-11-07); [missed]: the last pick had none.
      * [failedStart]: the disk was started and the core shut down (its region's IPL wasn't there, code audit 2): a pick then
-     * counts only when bios/ has the Japan IPL every retail disk starts from.
+     * counts only when bios/ has the Japan IPL every retail disk starts from; with [development] (a development disk,
+     * Mario Artist Paint Studio's 1999 beta) only when it has IPL_DEV.n64 or IPL.n64, and the popup says so (2026-12-08).
      */
-    data class NeedsBios(val game: LibraryGame, val intent: Intent, val missed: Boolean = false, val failedStart: Boolean = false)
+    data class NeedsBios(val game: LibraryGame, val intent: Intent, val missed: Boolean = false, val failedStart: Boolean = false, val development: Boolean = false)
     private val _needsBios = MutableStateFlow<NeedsBios?>(null)
     /** "This game needs the 64DD BIOS", or null. */
     val needsBios: StateFlow<NeedsBios?> = _needsBios
@@ -1149,7 +1160,8 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
             val app = getApplication<Application>()
             val ready = withContext(Dispatchers.IO) {
                 try { com.joeysretro.joey64.launcher.storage.BiosImport.importFolder(app, folder) } catch (e: Exception) { JLog.e(TAG, "64DD BIOS: $e") }
-                if (ask.failedStart) com.joeysretro.joey64.launcher.storage.BiosImport.readyForRetail(app)
+                if (ask.development) com.joeysretro.joey64.launcher.storage.BiosImport.readyForDevelopment(app)
+                else if (ask.failedStart) com.joeysretro.joey64.launcher.storage.BiosImport.readyForRetail(app)
                 else com.joeysretro.joey64.launcher.storage.BiosImport.ready(app)
             }
             if (ready) { _needsBios.value = null; go(ask.game, ask.intent, start) } else _needsBios.value = ask.copy(missed = true)
@@ -1160,7 +1172,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     /**
      * Play on an add-on 64DD disk (F-Zero X Expansion Kit, Dezaemon DD) whose cartridge, header game [code], isn't in
-     * the library (Joey 2026-11-07, popup A); [missed]: the last folder picked didn't have it.
+     * the library (2026-11-07, popup A); [missed]: the last folder picked didn't have it.
      */
     data class NeedsCart(val game: LibraryGame, val code: String, val loadState: String?, val missed: Boolean = false)
     private val _needsCart = MutableStateFlow<NeedsCart?>(null)
@@ -1177,7 +1189,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     /**
-     * Hey You, Pikachu! with no speech model downloaded yet (approved vrudl mockup 2026-12-01, Joey: "Approve as drawn"):
+     * Hey You, Pikachu! with no speech model downloaded yet (approved vrudl mockup 2026-12-01):
      * card 1 ([Phase.Ask]: Download and play, Play without voice), 2 ([Phase.Downloading], [done] bytes so far) and 5
      * ([Phase.Failed], [why]).
      */
@@ -1571,7 +1583,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
     /** The most players [game] takes (the 4 players filter's table), or null when it isn't known. */
     fun playersOf(game: LibraryGame): Int? = _facts.value?.let { com.joeysretro.joey64.launcher.library.LibraryViews.playersOf(game, it) }
 
-    /** A game Netplay can't host: one known to take only 1 player (Joey 2026-11-10). */
+    /** A game Netplay can't host: one known to take only 1 player (2026-11-10). */
     fun onePlayerOnly(game: LibraryGame) = playersOf(game) == 1
 
     private val _roomCovers = MutableStateFlow<Map<String, java.io.File>>(emptyMap())
@@ -1580,7 +1592,7 @@ class LibraryModel(app: Application, private val saved: SavedStateHandle) : Andr
     private val roomCoversAsked = java.util.Collections.synchronizedSet(HashSet<String>())
 
     /**
-     * The cover of a room's game this library doesn't have (Joey 2026-11-10: greyed covers as drawn), looked up by its
+     * The cover of a room's game this library doesn't have (2026-11-10: greyed covers as drawn), looked up by its
      * MD5 once per launcher run when Download box art is on; kept apart from the library's covers (boxart/rooms).
      */
     fun lookUpRoomCover(md5: String, title: String) {
@@ -1815,6 +1827,16 @@ private val NET_ENDS = setOf(GameStartFailed.Need.NetLost, GameStartFailed.Need.
 const val FRESH = -1
 
 /** The popup's order (approved E4): Where you quit (Auto), the older quit saves (newest first), then the slots; empty ones left out. */
+/**
+ * Continue on Play = Always: the slot Settings › Saves › Continue from picks among [states], or null (start fresh).
+ * Auto: the auto save state. Manual: the newest state the player saved, never an auto save state.
+ */
+internal fun alwaysSlot(states: List<com.joeysretro.joey64.states.GameStates.SlotFile>, from: com.joeysretro.joey64.saves.ContinueFrom): Int? = when (from) {
+    com.joeysretro.joey64.saves.ContinueFrom.Auto -> states.firstOrNull { it.slot == com.joeysretro.joey64.states.StateSlots.AUTO && it.savedAt != null }?.slot
+    com.joeysretro.joey64.saves.ContinueFrom.Manual -> states.filter { !com.joeysretro.joey64.states.StateSlots.isAuto(it.slot) && it.savedAt != null }
+        .maxByOrNull { it.savedAt!! }?.slot
+}
+
 internal fun carryOnStates(files: List<com.joeysretro.joey64.states.GameStates.SlotFile>): List<com.joeysretro.joey64.states.GameStates.SlotFile> {
     val have = files.filter { it.savedAt != null }
     val auto = have.filter { it.slot == com.joeysretro.joey64.states.StateSlots.AUTO }

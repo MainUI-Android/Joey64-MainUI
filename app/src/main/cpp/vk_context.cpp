@@ -515,6 +515,10 @@ bool VkContext::createSwapchain() {
         LOGI("vulkan: the surface says %ux%u, the window is %ux%u: using the window's", extent_.width, extent_.height, ww, wh);
         extent_.width = std::max(caps.minImageExtent.width, std::min(caps.maxImageExtent.width, ww));
         extent_.height = std::max(caps.minImageExtent.height, std::min(caps.maxImageExtent.height, wh));
+        if (extent_.width != ww || extent_.height != wh) {
+            triedW_ = ww; triedH_ = wh;
+            LOGI("vulkan: %ux%u is outside what the surface takes, built at %ux%u", ww, wh, extent_.width, extent_.height);
+        }
     }
     // DEV N64_SWAP_SCALE=<percent> (azahar-rf deep dive idea 3, their e27e9d128): a swapchain that share of the
     // window's size, the window's shape kept; Android's swapchain asks the compositor to scale each buffer to the window
@@ -588,6 +592,7 @@ bool VkContext::createSwapchain() {
 // Re-read now and then: the system can change the refresh rate under us (battery saver, thermal).
 void VkContext::updateSwapInterval() {
     uint32_t interval = 1;
+    skipDupes_ = skipDupesWanted_; // presented again below only while black frames go in
     VkRefreshCycleDurationGOOGLE rc{};
     if (getRefreshCycle_ && swapchain_ && getRefreshCycle_(device_, swapchain_, &rc) == VK_SUCCESS && rc.refreshDuration) {
         double ratio = 1e9 / (double)rc.refreshDuration / contentHz_;
@@ -600,25 +605,41 @@ void VkContext::updateSwapInterval() {
         // pacing (2) costs 2-7 ms (Portal, Duo, Odin 3) for nearly the same evenness.
         const char* si = getenv("N64_SWAP_INTERVAL");
         swapMode_ = si ? atoi(si) : 0;
-        // 3 = auto (the 120 Hz default with Steady, Joey 2026-11-17): Steady until the swapchain queue backs up, then
+        // 3 = auto (the 120 Hz default with Steady, 2026-11-17): Steady until the swapchain queue backs up, then
         // timed pacing for the rest of the game (autoTimed_, set in collectTiming).
-        autoPace_ = swapMode_ == 3;
-        if (autoPace_) swapMode_ = autoTimed_ && !autoBack_ ? 2 : 1;
+        // Black frames need a spare refresh: a screen at a whole multiple of the game's rate. Without one (a 60 Hz mode, PAL's
+        // 50 fps at 120 Hz, 90 Hz) black frame insertion does nothing, so it changes nothing either (BFI and run-ahead audit
+        // 2026-12-08, B2): repeats stay skipped and the pacing is the one chosen, 60 Hz timed pacing included. Before, the
+        // setting alone presented every repeat, forced timed pacing (which then paced nothing at one refresh a frame) and
+        // turned 60 Hz timed pacing off.
+        // N64_BFI_ANY_RATE=1 (dev, changes mid-game within 128 presents): as before.
+        static DevEnv eBfiAny("N64_BFI_ANY_RATE");
+        const bool bfiNow = Display::opts().bfi && (interval >= 2 || eBfiAny.is('1'));
+        const bool bfiIdle = Display::opts().bfi && !bfiNow;
+        if (bfiIdle != bfiIdle_)
+            LOGI("vulkan: black frame insertion %s (refresh %.2f Hz, game %.2f fps)", bfiIdle ? "has no spare refresh here: off, repeats skipped" : "can go in again",
+                 1e9 / (double)rc.refreshDuration, contentHz_);
+        bfiIdle_ = bfiIdle;
+        if (bfiNow) skipDupes_ = false;
+        // Auto pacing (Steady's switch to timed pacing) isn't used with black frames, which are always timed: its rules
+        // (2 missed slots a window end fast pacing) were made for Steady's queue.
+        autoPace_ = swapMode_ == 3 && !bfiNow;
+        if (swapMode_ == 3) swapMode_ = autoTimed_ && !autoBack_ ? 2 : 1;
         if (swapMode_ == 2 && !getPastTiming_) swapMode_ = 0; // timed pacing needs display timing
         // Black frames take the spare refreshes. Plain FIFO filled the swapchain queue (every refresh presented, the
         // game running ahead until acquire blocked): ~35 ms queue to screen against ~4 ms off (5j, Odin 3 Portal SM64,
         // 2026-11-28). With display timing the picture is timed as timed pacing does and each black one asks for
         // the refresh after it (paceFrame), so the game starts just in time. N64_BFI_TIMED=0 gives plain FIFO.
         static const bool bfiTimed = !(getenv("N64_BFI_TIMED") && *getenv("N64_BFI_TIMED") == '0');
-        if (Display::opts().bfi) swapMode_ = bfiTimed && getPastTiming_ ? 2 : 0;
-        if (swapMode_ == 0 && !Display::opts().bfi) interval = 1;
+        if (bfiNow) swapMode_ = bfiTimed && getPastTiming_ ? 2 : 0;
+        if (swapMode_ == 0 && !bfiNow) interval = 1;
         // N64_PACE60=1 (dev, 2026-11-29): on a screen at the game's rate (interval 1) with repeats skipped, plain FIFO shows
         // a new picture at the first refresh after its present, and the loop is paced by audio (present calls sd 2.4-2.6 ms):
         // a 30 fps game whose presents sit near a refresh's latch showed pictures 1 then 3 refreshes apart in bursts as the
         // phase drifted (Flip Banjo-Kazooie: 244-280 stutters in 90 s, all "ready late" 3-refresh gaps after a 1-refresh
         // one; presenting repeats too gave 0 at 44.5 ms poll to display against 28). Timed pacing aims every frame at a
         // refresh and asks for it, so a picture can't come a refresh early, and starts the frame just in time.
-        // The 60 Hz default since 2026-11-30 (Joey: "Yes, default"; N64_PACE60=0 off). Flip 90 s: Banjo 111 -> 22 stutters,
+        // The 60 Hz default since 2026-11-30 (N64_PACE60=0 off). Flip 90 s: Banjo 111 -> 22 stutters,
         // DK64 161 -> 19; RP5 DK64 10 min 685 -> 81 with 6 ms less lag; 3-6 ms more lag on the Flip, Pocket Block and RG353P
         // (queue: PACE60's extra lag). Only within 1% of the game's rate: the audio drain may play at most 1% fast, so a
         // panel further off (RG 55G1, 60.9 Hz for a 60.0 fps game: 1.4%) left the audio clock behind the grid and frames
@@ -631,7 +652,7 @@ void VkContext::updateSwapInterval() {
         const double nearPct = eNear.get() && atof(eNear.get()) > 0 ? atof(eNear.get()) : 1.0;
         const bool near = std::abs(ratio - 1.0) < nearPct / 100.0;
         const bool want = !ePace60.is('0') && near && interval == 1 && swapMode_ != 1 && skipDupes_ && getPastTiming_ &&
-                          !Display::opts().bfi;
+                          !bfiNow;
         if (want != pace60Want_)
             LOGI("vulkan: 60 Hz timed pacing %s (refresh %.2f Hz, game %.2f fps, %.2f%% off)", want ? "on" : "off",
                  1e9 / (double)rc.refreshDuration, contentHz_, (ratio - 1.0) * 100.0);
@@ -640,7 +661,7 @@ void VkContext::updateSwapInterval() {
         if (want) swapMode_ = 2;
         static DevEnv eFrac("N64_PACE_FRAC");
         const bool frac = eFrac.is('1') && swapMode_ == 2 && interval == 1 && !want && ratio > 1.5 && getPastTiming_ &&
-                          !Display::opts().bfi;
+                          !bfiNow;
         if (frac != fracTimed_)
             LOGI("vulkan: fractional timed pacing %s (refresh %.2f Hz, game %.2f fps, %.2f refreshes a frame)", frac ? "on" : "off",
                  1e9 / (double)rc.refreshDuration, contentHz_, ratio);
@@ -700,9 +721,8 @@ bool VkContext::beginFrame(bool show) {
         // not at the next 128-present re-read (5j, 2026-11-28: before, a skipped repeat put no black after it, so in a
         // 30 fps game FIFO kept the last black image up for the repeat's refreshes too; found by reading).
         bfiOn_ = b;
-        skipDupes_ = skipDupesWanted_ && !b;
         newStreak_ = 0;
-        updateSwapInterval();
+        updateSwapInterval(); // sets skipDupes_: repeats are presented only while black frames can go in
         LOGI("vulkan: black frame insertion %s mid-game, repeats %s", b ? "on" : "off", skipDupes_ ? "skipped" : "presented");
     }
     if (wantUnthrottled_ != unthrottled_) { // a failed rebuild leaves no swapchain to acquire from (run loop retries)
@@ -729,7 +749,8 @@ bool VkContext::beginFrame(bool show) {
             if (!waitFrameFence(i)) return false;
         }
     }
-    paceFrame();
+    if (pacedAhead_) pacedAhead_ = false; // run-ahead paced before its real frame (paceAhead)
+    else paceFrame();
     if (skipDupes_ && earlyAcquire_ > 0 && newStreak_ >= earlyAcquire_) {
         // every-frame stretch: acquire before the run, so a full swapchain is waited on before the input poll
         if (!acquireImage()) return false;
@@ -868,7 +889,7 @@ void VkContext::paceFrame() {
         fastN_ = 0;
         const int win = ++fastWin_;
         // N64_PACE_FAST_LATE (dev, 2026-11-22): how many missed slots in a window turn it off. 8 with Steady, less lag
-        // (Joey 2026-11-25, "Yes, with limit 8": upscaled, 2 tripped in DK64 / Conker on three of the four 120 Hz devices
+        // (2026-11-25: upscaled, 2 tripped in DK64 / Conker on three of the four 120 Hz devices
         // and cost 3-5 ms of lag; 8 kept it on, 20 added nothing), 2 for Steady's auto pacing (not measured at 8).
         static DevEnv eLate("N64_PACE_FAST_LATE"), eLateLog("N64_PACE_LOG");
         const char* lateEnv = eLate.get();
@@ -1000,6 +1021,19 @@ void VkContext::paceFrame() {
         }
     }
     frameStartNs_ = -1; // set once the image is acquired: work excludes swapchain waits
+}
+
+// Run-ahead (BFI and run-ahead audit 2026-12-08, R1): the real frame polls the input that the shown picture answers, so
+// the wait for the picture's slot goes before it. Paced in the shown frame's beginFrame (before), the sleep sat between
+// that poll and the picture (Run 3, Odin 2 Portal: Paper Mario's poll to display 14.4 -> 31-34 ms with 1 frame of
+// run-ahead, sleep 11.8 ms). The work measured for the budget then runs from here: the real frame, the state, the extra
+// frames and the present. Mali's early acquire (N64_EARLY_ACQUIRE) still acquires in the shown frame.
+void VkContext::paceAhead() {
+    pacedAhead_ = false;
+    if (!swapchain_ || lost_) return;
+    paceFrame();
+    if (frameStartNs_ == -1) frameStartNs_ = monoNs();
+    pacedAhead_ = true;
 }
 
 void VkContext::showAgain(bool paused) {
@@ -1487,7 +1521,7 @@ void VkContext::collectTiming() {
                 } else if (autoTimed_ && timedSeen_ == 480) {
                     // Kept only when it pays: GPU-bound games reach a backed-up queue's present-to-display too (Duo 2x
                     // Perfect Dark at 4.2 refreshes, 48-51 -> 55 ms with timed pacing), so unless timed pacing's poll to
-                    // display is at least 10% under Steady's, Steady for the rest of the game (Joey 2026-11-17).
+                    // display is at least 10% under Steady's, Steady for the rest of the game (2026-11-17).
                     const double timed = autoP2dN_ ? autoP2dSum_ / autoP2dN_ : 0;
                     if (timed > 0 && timed > 0.9 * steadyP2d_) {
                         autoBack_ = true;
@@ -1570,7 +1604,7 @@ void VkContext::collectTiming() {
             // N64_PACE_LEAD_MAX / _LEAD_STEP / _LEAD_DECAY (dev, Run 2, PACE60 lag ideas (1) and (2), 2026-11-30): the most
             // lead missed slots may add, in refreshes (2), what one late frame adds (0.5), and how fast it falls back a
             // frame (0.995); the Flip's 6 ms of extra lag was this lead grown to 16-17 ms.
-            // On a 60 Hz screen the defaults are 0.25 and 0.98 (Run 2 "leadfast", Joey 2026-11-30 "Yes, next batch"): median
+            // On a 60 Hz screen the defaults are 0.25 and 0.98 (Run 2 "leadfast", 2026-11-30): median
             // poll->display back to or below the old pacing's on the RG353P, Flip and Pocket Block (Flip Banjo 31.6 -> 23.5 ms,
             // Conker 50.1 -> 42.6), smoothness the same. Faster screens keep 0.5 / 0.995 (not measured there).
             static DevEnv eLeadMax("N64_PACE_LEAD_MAX"), eLeadStep("N64_PACE_LEAD_STEP"), eLeadDecay("N64_PACE_LEAD_DECAY");

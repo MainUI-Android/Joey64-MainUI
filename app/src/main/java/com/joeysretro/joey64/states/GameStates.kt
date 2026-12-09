@@ -135,7 +135,7 @@ class GameStates(
         internal val tookMs: Long, internal val vru: ByteArray? = null)
 
     // Only what must be the same moment happens here: the state and the frame it holds (~25 ms on the Thor). Undo's
-    // copy of the slot and the picture's PNG moved to [write] (2026-11-14, Joey: "saving states takes too long": with
+    // copy of the slot and the picture's PNG moved to [write] (2026-11-14, : with
     // them here a save held the game 0.2-0.4 s on the Thor at 4x).
     private fun take(slot: Int): Shot? {
         val t0 = SystemClock.elapsedRealtime()
@@ -229,7 +229,9 @@ class GameStates(
         }
     }
 
-    /** Auto, then Slots 1-10, then the older quit saves there are (Auto 2 ...), read from the folder in one listing. */
+    /** Auto, then Slots 1-10, then the older quit saves there are (Auto 2 ...), read from the folder in one listing.
+     * A picture that doesn't fit in memory is left out ([SlotFile.picture] null): report 1385, a Retroid Pocket 2S
+     * (192 MB heap) closed the launcher on Play with an OutOfMemoryError reading one. */
     fun slotFiles(): List<SlotFile> {
         settled()
         return synchronized(viewLock(saveName)) {
@@ -248,6 +250,7 @@ class GameStates(
                         val thumb = StateSlots.thumbnailName(saveName, f)
                         val picture = if (state != null && thumb in entries) {
                             try { space.openRead(path(thumb))?.use { it.readBytes() } } catch (e: IOException) { null }
+                            catch (e: OutOfMemoryError) { JLog.w(TAG, "slot $slot picture: no memory for it, shown without"); null }
                         } else null
                         SlotFile(slot, state?.modified, picture)
                     }
@@ -272,8 +275,8 @@ class GameStates(
     fun takeQuit(): Shot? { settled(); failedNeed = 0; return take(StateSlots.AUTO) }
 
     /**
-     * Writes [takeQuit]'s [shot] as [saveQuit] does, in two steps (2026-11-14, Joey: "exiting a game and trying to get
-     * back into that game or another has a delay": Play waited for this write, 1.5-8 s on the Thor's SD card). First
+     * Writes [takeQuit]'s [shot] as [saveQuit] does, in two steps (2026-11-14:
+     * Play waited for this write, 1.5-8 s on the Thor's SD card). First
      * to Joey64's own storage ([QuitStage], a few tenths of a second): from then on it's the Auto save state everywhere
      * here, and Play waits only for this. Then [commitLater] puts it in the data folder on a thread of its own; a
      * process that ends first leaves it staged, and the next launcher or game start carries on ([commitAllLater]).
@@ -491,7 +494,7 @@ class GameStates(
     // Written every few minutes while playing, apart from the slots and the auto slot, in Joey64's own
     // storage (it isn't the user's data). Quitting cleanly deletes it, so one still there on the next
     // start means Joey64 closed while a game was being played: the launcher offers to carry on.
-    // Each game has its own (Joey 2026-11-12, F3): `files/recovery/games/<save name>/`, so quitting one
+    // Each game has its own (2026-11-12, F3): `files/recovery/games/<save name>/`, so quitting one
     // game cleanly, or playing another, never takes away a game's state still waiting to be offered.
 
     fun saveRecovery(): Boolean {
@@ -642,7 +645,13 @@ class GameStates(
     companion object {
         private const val TAG = "Joey64States"
 
-        // ---- quit saves written after quitting (Joey 2026-11-13: "why does quitting a game take so long?") ----
+        /** A slot picture as a Bitmap, or null when it can't be read or doesn't fit in memory (report 1385). */
+        fun decodePicture(bytes: ByteArray, sample: Int = 1): android.graphics.Bitmap? = try {
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (e: OutOfMemoryError) { JLog.w(TAG, "slot picture: no memory to show it"); null }
+
+        // ---- quit saves written after quitting (2026-11-13) ----
         // One thread for the whole app, so they're written in order; it outlives the game screen.
 
         /** The longest a read waits for a quit save still being written. */

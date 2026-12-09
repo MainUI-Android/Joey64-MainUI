@@ -34,6 +34,13 @@ object NativeBridge {
     external fun setDdCart(path: String)
 
     /**
+     * Before loadGame: a 64DD disk's RetroAchievements hash, the MD5 of the whole disk file as dumped (rc_hash_n64 hashes
+     * an .ndd unswapped), "" for a cartridge. Used for a disk on its own (a disk with a cartridge keeps the cartridge's hash,
+     * as RetroAchievements keys the F-Zero X Expansion Kit subset); without it such a disk never loaded its set (report 1423).
+     */
+    external fun setDiskHash(md5: String)
+
+    /**
      * Before loadGame: each player's (port 1-4) Transfer Pak Game Boy game and save (files the core opens itself), ""
      * for none; four of each. The host starts the cartridge through the core's Transfer Pak subsystem and gives every
      * port its own pair (core tpak-ports: N64_TPAK_ROM_<n> / N64_TPAK_RAM_<n>, README work order (44)).
@@ -74,6 +81,8 @@ object NativeBridge {
 
     /** Crop edges › Trim the game's border: on cuts off the black a game leaves around its own picture; the next present shows it. */
     external fun setTrim(on: Boolean)
+    /** The game's measured border for the whole play ([com.joeysretro.joey64.video.GameTrim]), ten thousandths; [on] false: none measured. */
+    external fun setTrimFixed(left: Int, top: Int, right: Int, bottom: Int, on: Boolean)
 
     /** The game's own border as the core last reported it: left, top, right, bottom in ten thousandths (all 0: none). */
     external fun viTrim(): IntArray?
@@ -147,6 +156,10 @@ object NativeBridge {
     external fun coreStuckMs(): Long
     /** parallel-RDP's pipeline compiles: running now in the low 16 bits, finished so far above them; -1 on an older core. */
     external fun coreCompiling(): Long
+    /** parallel-RDP's Preparing graphics wait: done (bits 0-15), total (16-31), state (32-39: 0 none, 1 waiting, 2 compiling); -1 on an older core. */
+    external fun corePrepare(): Long
+    /** Stops that wait: the game starts and the rest builds while it runs. */
+    external fun corePrepareSkip()
     /** Vulkan: failed swapchain creates in a row, 0 once one is made (and on GLES). The run loop tries every 250 ms. */
     external fun swapchainFails(): Int
     /** Times the game turned the Voice Recognition Unit's microphone on this play (vru.cpp). */
@@ -161,7 +174,7 @@ object NativeBridge {
     /** Before loadGame: GameShark code ("ADDRESS VALUE" pairs, any separator), applied at load. */
     external fun addCheat(code: String)
 
-    /** Before loadGame: the codes Hardcore keeps (the widescreen code, Joey 2026-11-16); they go in [addCheat] too, for Casual. */
+    /** Before loadGame: the codes Hardcore keeps (the widescreen code, 2026-11-16); they go in [addCheat] too, for Casual. */
     external fun setHardcoreCodes(codes: Array<String>)
     /** Every cheat at once, one per string (its codes joined): a running game takes them between frames, a paused one on resume. */
     external fun setCheats(codes: Array<String>)
@@ -177,7 +190,7 @@ object NativeBridge {
      * The core shut down, so no frames come: 0 it didn't, 1 it couldn't start the game (a damaged disk or disk save),
      * 2 it couldn't load the 64DD IPL BIOS (none for the disk's region), 3 netplay lost its connection to the room,
      * and a netplay join that failed before the game started (the game is never played alone): 4 the room can't be
-     * reached (or isn't a Joey64 room), 5 the room turned the player down (taken or full), 6 this ROM isn't the host's; 7 the GPU stopped answering mid-game (VkContext::lost, code audit 3, M12).
+     * reached (or isn't a Joey64 room), 5 the room turned the player down (taken or full), 6 this ROM isn't the host's; 7 the GPU stopped answering mid-game (VkContext::lost, code audit 3, M12); 9 as 2, for a development disk (it needs IPL_DEV.n64 or IPL.n64).
      */
     external fun coreShutDown(): Int
     /** Bytes of save RAM the last write couldn't put on disk (a full disk, or another write error); 0 once one is written. */

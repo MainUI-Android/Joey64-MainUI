@@ -500,7 +500,7 @@
     <string name="about_whats_new">%1$s 更新內容</string>
     <string name="driver_add">新增驅動程式…</string>
     <string name="driver_add_line">適用於本裝置的驅動程式 .zip 封裝檔（meta.json + .so）</string>
-    <string name="driver_add_off">僅限 Adreno GPU。目前裝置為 %1$s。</string>
+    <string name="driver_add_off">僅限 Adreno 和 Mali GPU。目前裝置為 %1$s。</string>
     <string name="driver_another_gpu">其他 GPU</string>
     <string name="driver_card_from">來源</string>
     <string name="driver_card_file">驅動程式檔案</string>
@@ -646,6 +646,14 @@
     </plurals>
     <string name="texpack_short_smaller">需要 %1$s，目前剩餘 %2$s。請釋出空間，或僅新增較小的材質包。</string>
     <string name="texpack_short">需要 %1$s，目前剩餘 %2$s。請釋出儲存空間。</string>
+    <plurals name="texpack_add_note_file_place">
+        <item quantity="other">將放入你的資料資料夾（%3$s）：%1$s，該處剩餘 %2$s。原檔案不會被修改，加入完成後可以刪除。</item>
+    </plurals>
+    <plurals name="texpack_add_note_folder_place">
+        <item quantity="other">將放入你的資料資料夾（%3$s）：%1$s，該處剩餘 %2$s。原資料夾不會被修改，加入完成後可以刪除。</item>
+    </plurals>
+    <string name="texpack_short_place">資料資料夾（%3$s）需要 %1$s，該處剩餘 %2$s。請釋出儲存空間。</string>
+    <string name="texpack_short_place_smaller">資料資料夾（%3$s）需要 %1$s，該處剩餘 %2$s。請釋出儲存空間，或只加入較小的材質包。</string>
     <plurals name="texpack_add_note_file">
         <item quantity="other">將複製到 Joey64 儲存空間（%1$s，可用 %2$s）。原檔案不會被修改，匯入完成後即可刪除。</item>
     </plurals>
@@ -655,7 +663,9 @@
     <string name="texpack_doesnt_fit">%1$s · 空間不足</string>
     <string name="texpack_left_out">已略過：%1$s</string>
     <string name="texpack_left_out_item">%1$s（%2$s）</string>
-    <string name="texpack_add_them">新增</string>
+    <plurals name="texpack_add_them">
+        <item quantity="other">新增</item>
+    </plurals>
     <plurals name="texpack_add_fit">
         <item quantity="other">新增可容納的 %1$d 個</item>
     </plurals>
@@ -1123,6 +1133,7 @@
     <string name="bios_cancel">取消</string>
     <string name="bios_needed_title">此遊戲需要 64DD BIOS</string>
     <string name="bios_needed_note">64DD 磁碟遊戲需要透過 64DD BIOS 啟動。請選擇包含日版 v1.2 檔案的資料夾，Joey64 會儲存一份副本。</string>
+    <string name="bios_needed_note_dev">開發版磁碟需要透過開發版 64DD BIOS 啟動。請選擇包含該檔案的資料夾，Joey64 會儲存一份副本。</string>
     <string name="bios_cart_none_in_folder">該資料夾中未找到 %1$s</string>
     <string name="bios_cart_needed_title">此磁碟需要 %1$s</string>
     <string name="bios_cart_needed_note">%1$s 需要搭配 %2$s 卡匣執行。請選擇包含該卡匣的資料夾，Joey64 會將其新增到遊戲庫。</string>
@@ -1305,8 +1316,6 @@
     <string name="reports_already_sending">正在傳送中</string>
     <string name="reports_report_id">報告 ID</string>
     <string name="reports_new_id_made">已產生新 ID</string>
-    <string name="reports_reset_value">"重設  ›"</string>
-    <string name="reports_id_detail">一串隨機編號，不關聯您的個人身分或裝置</string>
     <string name="reports_ask_title">協助改進 Joey64？</string>
     <string name="reports_ask_text">是否允許傳送遊戲執行情況、缺失封面與當機報告？不包含個人隱私資訊，您隨時可在「設定 › 關於」中關閉。</string>
     <string name="reports_no_thanks">不用了，謝謝</string>
@@ -2386,6 +2395,12 @@
     <string name="saves_choice_continue_ask_detail">每次啟動都會詢問。</string>
     <string name="saves_choice_continue_always">總是</string>
     <string name="saves_choice_continue_always_detail">從自動即時存檔繼續。</string>
+    <string name="saves_row_continue_from">繼續自</string>
+    <string name="saves_continue_from_help">「啟動時繼續遊戲」設為「總是」時，從哪個即時存檔繼續。</string>
+    <string name="saves_choice_from_auto">自動即時存檔</string>
+    <string name="saves_choice_from_auto_detail">從退出時產生的自動即時存檔繼續。</string>
+    <string name="saves_choice_from_manual">手動即時存檔</string>
+    <string name="saves_choice_from_manual_detail">跳過自動即時存檔，從你最後一次手動即時存檔繼續。</string>
     <string name="saves_choice_backups_on_start">啟動時</string>
     <string name="saves_choice_backups_on_start_detail">啟動遊戲時，若存檔有變更即備份</string>
     <string name="saves_choice_backups_daily">每天</string>
@@ -3405,4 +3420,29 @@
     <string name="field_hide_password">隱藏密碼</string>
     <string name="texpack_the_file">該檔案</string>
     <string name="texpack_the_folder">該資料夾</string>
+    <string name="prepgfx_title">正在準備圖形</string>
+    <string name="prepgfx_text">Joey64 已更新，因此需要重新建立此遊戲的圖形。每次更新只需一次；下次啟動會略過。</string>
+    <string name="prepgfx_count">%1$d / %2$d</string>
+    <string name="prepgfx_left">大約還剩 %1$d 秒</string>
+    <string name="prepgfx_starting">正在啟動</string>
+    <string name="reports_id_line">如需刪除你的報告，請提供此 ID · 按 A 複製</string>
+    <string name="reports_make_new_id">產生新 ID</string>
+    <string name="reports_make_new_id_line">之後的報告將無法與先前的報告關聯</string>
+    <string name="video_choice_landscape_detail">橫向，兩個方向皆可</string>
+    <string name="video_choice_orient_auto_detail">隨裝置方向旋轉</string>
+    <string name="video_choice_orient_portrait_detail">直向，兩個方向皆可</string>
+    <string name="video_orient_game_note">僅限此遊戲。遊戲庫將保留「全部遊戲」的設定（%1$s）。</string>
+    <string name="video_orient_lib_held">%1$s</string>
+    <string name="video_orient_lib_turns">隨裝置方向旋轉</string>
+    <string name="video_orient_use">套用範圍</string>
+    <string name="video_orient_use_both">遊戲與遊戲庫</string>
+    <string name="video_orient_use_both_detail">遊戲庫、選單與遊戲皆按此方向顯示</string>
+    <string name="video_orient_use_games">僅遊戲</string>
+    <string name="video_orient_use_games_detail">遊戲庫隨裝置方向旋轉（與先前一致）</string>
+    <string name="video_orient_use_library">僅遊戲庫</string>
+    <string name="video_orient_use_library_detail">遊戲隨裝置方向旋轉</string>
+    <string name="video_orient_value_both">%1$s · 遊戲與遊戲庫</string>
+    <string name="video_orient_value_library">%1$s · 僅遊戲庫</string>
+    <string name="video_orient_which">螢幕方向</string>
+    <string name="video_orient_which_game">螢幕方向 · 此遊戲</string>
 </resources>

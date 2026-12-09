@@ -78,7 +78,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     private val fromJoey64 get() = devBuild || intent?.component?.className == GAME_START
     /** One of the launcher's own extras ([LAUNCHER_EXTRAS]), only from a start [fromJoey64]. */
     /**
-     * This play is in a netplay room (the room's env, set in onCreate before anything reads it). Joey 2026-11-15: "Net
+     * This play is in a netplay room (the room's env, set in onCreate before anything reads it). 2026-11-15: "Net
      * play shouldn't touch save states, nothing created or loaded": no quit save, recovery state, state-request ring or
      * start load, and an older recovery state of the game is left as it is. The menu, hotkeys and touch buttons refuse
      * saves and loads already ([netBlocked]); the host refuses loads and rewind.
@@ -138,7 +138,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         Controllers.init(this)
         // The pause menu's Game settings lists only this GPU family's drivers too (VideoChoices.driversFor).
         com.joeysretro.joey64.video.VideoChoices.gpuFamily = com.joeysretro.joey64.video.VideoChoices.familyOf(this)
-        // GammaOS Nano still holds the screens: nothing drawn here would show (Joey 2026-12-06, "Log it and close").
+        // GammaOS Nano still holds the screens: nothing drawn here would show (2026-12-06).
         if (GammaOsNano.holdsScreens()) { JLog.w(TAG, GammaOsNano.WHY); finish(); return }
         if (gameLoaded && hasRom(intent)) { switching = true; afterLauncherSaved { if (!isDestroyed) switchGame() }; return }
         // A start with no ROM while a game is up (another app starting this exported screen bare): the setup below
@@ -223,15 +223,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         getSharedPreferences("device", MODE_PRIVATE).edit().putString("renderer", renderer).apply()
         // The switches that differ by GPU (early acquire, single-threaded commands, lazy RDP worker, compile thread,
         // smoother timing, parallel-RDP synchronous): one table, GpuRules.settings, with the reasons. --es env/opts win.
-        applyGpuSettings(GpuRules.settings(gpuFamily))
+        applyGpuSettings(GpuRules.settings(gpuFamily, GpuRules.littleCoresOnly(try { File("/proc/cpuinfo").readText() } catch (e: Exception) { null }),
+            GammaOsNano.prop("ro.board.platform")))
         // Settings › Emulation's Overclock popup says what Auto gives here: smoother timing on this device or not.
         getSharedPreferences("device", MODE_PRIVATE).edit().putBoolean("smoother", android.system.Os.getenv("N64_SMOOTHER") == "1").apply()
         // Settings › Video: resolution and the N64 video filters (core options), the picture's shape, integer
         // scaling, black frames, colour and sharpening. The dev switches below still win.
-        // A netplay room renders at 1x whatever is asked (the host answers the core so, Joey 2026-11-10): the stats
+        // A netplay room renders at 1x whatever is asked (the host answers the core so, 2026-11-10): the stats
         // overlay says 1x there, and Look Auto gives Original (lookScale).
         val room1x = android.system.Os.getenv("N64_NETPLAY") != null || android.system.Os.getenv("N64_NETPLAY_SERVE") != null
-        // A RetroArch preset whose first pass takes the source size gets the game at native 1x (Joey 2026-12-06, "Native
+        // A RetroArch preset whose first pass takes the source size gets the game at native 1x (2026-12-06, "Native
         // when preset asks"); the Resolution row says so while one is on. Read at start, as Resolution is.
         val slangNative = renderer == "parallel" && !room1x && video.int(com.joeysretro.joey64.video.VideoKey.Resolution) > 1 &&
             com.joeysretro.joey64.video.SlangStore(this).wantsNative(video[com.joeysretro.joey64.video.VideoKey.Shader])
@@ -246,14 +247,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         if (renderer == "parallel") playUpscale = if (native1x) "1x" else capUpscaling(UPSCALE_KEY, vApply.coreOptions[UPSCALE_KEY] ?: "1x")
         // The game's own Crop edges (Smash 4 lines) from the library's header code, so the held picture goes up cut as the
         // game will be: it came from the ROM in launchGame, after the picture was placed, and Continue zoomed in a little
-        // as the crop arrived (Joey 2026-11-22, Thor: cut [12, 3, 10, 6] then [28, 15, 26, 18] 170 ms later).
+        // as the crop arrived (2026-11-22, Thor: cut [12, 3, 10, 6] then [28, 15, 26, 18] 170 ms later).
         gameCode = com.joeysretro.joey64.video.GameCrop.keyOf(launcherString(EXTRA_GAME_CODE), launcherString(EXTRA_MD5))
         applyVideoDisplay()
         applyPicture()
         devSharp = devFlag("sharp2") || devFlag("sharp")
         // Sharp display (opt-in; the native look stays the default): the VI's anti-aliasing and bilinear
         // blur off, and a sharp-bilinear final scale. Dev: --ez sharp true, until the settings screen exists.
-        // --ez sharp2 true (experiment, Joey 2026-11-05): Sharp plus the VI dither filter off. That filter blurs the
+        // --ez sharp2 true (experiment, 2026-11-05): Sharp plus the VI dither filter off. That filter blurs the
         // games' dither pattern away and is most of the native softness (Flip screenshots: edge contrast +28% with it
         // off, +9% for VI AA off); the price is the dither grain showing on flat surfaces.
         val sharp2 = devFlag("sharp2")
@@ -494,7 +495,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         NativeBridge.setFastForwardSpeed(percent)
         if (on != fastForward) { sessionMark(); fastForward = on; NativeBridge.setFastForward(on) }
         if (on && slowMotion) setSlowMotion(false) // straight to fast-forward
-        // On screen while it's on, as Slow motion's (Joey 2026-11-11), as the small chip "4x" (approved ffchip mockup A,
+        // On screen while it's on, as Slow motion's (2026-11-11), as the small chip "4x" (approved ffchip mockup A,
         // 2026-11-14); Adaptive's speed follows the trigger, so the same chip is shown again with each new speed (an id
         // already showing is updated in place, as Rewind's).
         if (on) { if (percent != ffShown) { ffShown = percent
@@ -686,7 +687,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         gpuFamilyKey = if (systemFamily.vendor != GpuRules.Vendor.OTHER) GpuRules.familyKey(systemFamily) else null
         val upscale = wantedUpscale()
         val auto = GpuRules.autoDriver(systemFamily, upscale)
-        // Every driver Auto tries on this GPU, best first (GpuRules.chain; Joey 2026-11-15)
+        // Every driver Auto tries on this GPU, best first (GpuRules.chain; 2026-11-15)
         val cpuLse = CpuFeatures.lse()
         val chain = GpuRules.chain(systemFamily, Build.VERSION.SDK_INT, upscale,
             try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) } catch (e: Exception) { 4096L }, cpuLse)
@@ -740,7 +741,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         speed = null; speedTry = null; speedGood = level
         val md5Now = earlyMd5()
         var speedGone: GpuSpeed.Start.Gone? = null
-        // Not on the GPUs we test ourselves: Auto runs our pick there (GpuRules.tested, Joey 2026-11-15 night)
+        // Not on the GPUs we test ourselves: Auto runs our pick there (GpuRules.tested, 2026-11-15 night)
         if (trialPick != null && trialPick.good && level < chain.value.size && md5Now != null && !GpuRules.tested(systemFamily) && (devString("env") == null || devString("env")!!.matches(Regex("N64_TRIAL_BLACK=[0-9:]+"))) &&
             devString("opts") == null && GpuRules.gameRenderer(md5Now) == null) {
             val sp = GpuSpeed(trialStore(), install, trialGpuName, chain.value.size, upscale)
@@ -861,7 +862,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         // Past the chain's last driver the trial runs GLideN64 on the system driver.
         val trialGl = trialPick != null && level >= chain.value.size
         val parallelForGpu = rendererPick.value == "parallel" && !trialGl
-        // A game Auto runs on GLideN64 (GpuRules.gameRenderer: SM64 Last Impact); the GPU's own pick still goes to
+        // A game Auto runs on GLideN64 (GpuRules.gameRenderer: Onegai Monsters); the GPU's own pick still goes to
         // Settings' "Auto · ..." below.
         val gamePick = if (parallelForGpu) GpuRules.gameRenderer(earlyMd5()) else null
         val parallel = parallelForGpu && gamePick == null
@@ -877,7 +878,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         JLog.i(TAG, "GPU rules: family $systemFamily; Auto drivers: ${chain.rule}; Auto renderer: ${rendererPick.rule}; " +
             "trial: ${trialPick?.what ?: "off (driver or renderer not left on Auto)"}${if (trialGl) ", so GLideN64" else ""}" +
             (gamePick?.let { "; this game: ${it.rule}" } ?: ""))
-        // The same for reports (Joey 2026-11-09): which rules picked the driver and renderer, the trial's level, and
+        // The same for reports (2026-11-09): which rules picked the driver and renderer, the trial's level, and
         // whether Auto picked at all (Settings did when autoOnly is false; the rules then say what Auto would pick).
         // trialLevel stays 0-2 for the server (0 Auto's first driver, 1 a later one, 2 GLideN64); the drivers tried and
         // what each did go in the driver rule.
@@ -1201,7 +1202,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
      * draws frames, all black, so a drawn frame alone doesn't count; 2026-11-15). The frame is read back off the main
      * thread. No frame by [TRIAL_NO_FRAME_MS] of play, or only black ones by [TRIAL_BLACK_MS], is "no picture": the next
      * driver. Time with the menu or another popup up doesn't count; in a netplay room it never fails (the room may wait).
-     * On a GPU we test the pick is never failed for its picture (Joey 2026-11-15 night: it changes only for a broken
+     * On a GPU we test the pick is never failed for its picture (2026-11-15 night: it changes only for a broken
      * game, by a per-game rule): a dark first scene after an update stepped it down (review 2026-11-15). Where nothing
      * is judged (that, a known-good level) a drawn frame is enough and no frame is read back: reading one every 0.5 s
      * went on all session in a dark game.
@@ -1217,6 +1218,31 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
      * once each play, the first time player 1 holds Z to talk (the game turns the unit's mic on: `vruMicAsks`), for 6 s.
      */
     private var micOffWatch = false
+    /**
+     * 2S Pikachu report (2026-12-08): Android can hand an app's microphone recording silence when another app holds the
+     * mic (CDD 5.4, an always-on assistant say), and vru.cpp can't tell that from a quiet room. From Android 10 the
+     * recording's own configuration says so: each time our recording starts, stops or changes, the app log gets one
+     * "voice:" line with its input and whether Android silenced it, so the next Share log shows it.
+     */
+    private var micSilencedCb: android.media.AudioManager.AudioRecordingCallback? = null
+    private var micSilencedLast: String? = null
+
+    private fun watchMicSilenced() {
+        if (android.os.Build.VERSION.SDK_INT < 29 || micSilencedCb != null) return
+        val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+        val cb = object : android.media.AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<android.media.AudioRecordingConfiguration>?) {
+                val line = if (configs.isNullOrEmpty()) "voice: microphone recording ended"
+                else configs.joinToString("; ", "voice: microphone recording, ") {
+                    "source ${it.audioSource}, device ${it.audioDevice?.productName ?: "?"} (type ${it.audioDevice?.type ?: -1}), " +
+                        if (it.isClientSilenced) "SILENCED by Android (another app holds the mic)" else "not silenced"
+                }
+                if (line != micSilencedLast) { micSilencedLast = line; JLog.i(TAG, line) }
+            }
+        }
+        am.registerAudioRecordingCallback(cb, null)
+        micSilencedCb = cb
+    }
     private var micOffPikachu = true
     private var micOffShown = false
     private val micOffCheck = object : Runnable {
@@ -1275,6 +1301,56 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
                 return
             }
             fpsHandler.postDelayed(this, SWAP_POLL_MS)
+        }
+    }
+
+    // Preparing graphics (approved prepgfx mockup 2026-12-07): the core's wait before the first frame for this game's list.
+    // The window shows once the wait has had a real compile (state 2) and has run half a second, never over another card
+    // or the pause menu; it goes when the wait ends (built, or skipped) or a picture is drawn.
+    private var prepStartedAt = 0L
+    private var prepSeenAt = 0L
+    private var prepShownAt = 0L
+    private var prepLeft: Long? = null // the last time left shown, kept while nothing new is built
+    private val prepSamples = ArrayDeque<LongArray>() // (time, built) every poll, the last PREP_RATE_MS kept
+    private var prepSkipped = false
+    private val prepareWatch = object : Runnable {
+        override fun run() {
+            if (isFinishing || quitting) return
+            val raw = NativeBridge.corePrepare()
+            if (raw < 0) return // an older core: no wait
+            val now = android.os.SystemClock.elapsedRealtime()
+            val done = (raw and 0xffff).toInt()
+            val total = ((raw ushr 16) and 0xffff).toInt()
+            val state = ((raw ushr 32) and 0xff).toInt()
+            val o = overlay
+            if (state != 0 && prepSeenAt == 0L) prepSeenAt = now
+            val over = NativeBridge.framesDrawn() > 0 || (state == 0 && prepSeenAt != 0L)
+            if (over || now - prepStartedAt > PREP_WATCH_MAX_MS) {
+                if (o?.screen is com.joeysretro.joey64.launcher.ingame.PauseScreen.Preparing) o.screen = null
+                if (prepShownAt != 0L) JLog.i(TAG, "Preparing graphics: window closed after ${now - prepShownAt} ms, $done of $total${if (prepSkipped) ", skipped" else ""}")
+                return
+            }
+            if (state == 2 && !prepSkipped && now - prepSeenAt >= PREP_SHOW_AFTER_MS && o != null && !menuOpen &&
+                (o.screen == null || o.screen is com.joeysretro.joey64.launcher.ingame.PauseScreen.Preparing)) {
+                if (prepShownAt == 0L) {
+                    prepShownAt = now
+                    JLog.i(TAG, "Preparing graphics: window up, $done of $total built")
+                }
+                // Seconds left from the last PREP_RATE_MS's rate, once 4 s of it are seen; up to 5 s. The first ones come out of
+                // the list in a burst (RG353P Conker: 20 in 6 s, then 1 a second), so the rate since the wait began said 10 s
+                // with 19 left.
+                prepSamples.addLast(longArrayOf(now, done.toLong()))
+                while (prepSamples.size > 1 && now - prepSamples.first()[0] > PREP_RATE_MS) prepSamples.removeFirst()
+                val first = prepSamples.first()
+                val left = if (done < total && now - first[0] >= 4000 && done > first[1]) {
+                    val s = (total - done).toLong() * (now - first[0]) / (done - first[1]) / 1000
+                    ((s + 4) / 5 * 5).coerceAtLeast(5)
+                } else if (done < total) prepLeft else null
+                prepLeft = left
+                o.screen = com.joeysretro.joey64.launcher.ingame.PauseScreen.Preparing(
+                    launcherString(EXTRA_TITLE) ?: earlySaveName() ?: "", done, total, left)
+            }
+            fpsHandler.postDelayed(this, PREP_POLL_MS)
         }
     }
 
@@ -1391,7 +1467,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
      * Texture packs at game start (approved mockup 2026-11-15, screen 5): the game's pack by Settings › Video's choice, made
      * ready for the core (N64_RDP_TEXPACK), with the pop-up naming it for 4 s; a pack whose folder can't be read gets the
      * orange pop-up and the game plays with its own textures. A minute in, the frame is kept as the pack's picture
-     * for Settings (Joey 2026-11-15, "Take them in play"), once.
+     * for Settings (2026-11-15), once.
      */
     private fun setUpTexPack(rom: String) {
         texPack = null
@@ -1421,6 +1497,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         val p = when (ready) {
             is com.joeysretro.joey64.video.TexPackStore.Ready -> {
                 android.system.Os.setenv("N64_RDP_TEXPACK", ready.dir.path, true)
+                // The pack's warm-up list for this game (the core keeps it and loads its first replacements before the
+                // first frame); --es env N64_RDP_TEXPACK_WARM wins.
+                if (devString("env")?.contains("N64_RDP_TEXPACK_WARM=") != true)
+                    android.system.Os.setenv("N64_RDP_TEXPACK_WARM", com.joeysretro.joey64.video.TexPacks.warmFile(filesDir, pick, name).path, true)
                 if (devString("env")?.contains("N64_RDP_TEXPACK_MB=") != true) {
                     val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
                     val mem = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.totalMem shr 20
@@ -1555,7 +1635,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     private var safeLogged = ""
 
     /**
-     * Fill the camera cutout Off (Fold 8, Joey 2026-12-07): from Android 15 a full-screen window is laid out behind the
+     * Fill the camera cutout Off (Fold 8, 2026-12-07): from Android 15 a full-screen window is laid out behind the
      * cutout whatever layoutInDisplayCutoutMode asks, so NEVER no longer kept the picture out of it. The cutout's safe
      * insets go to the host, which fits the picture inside them when it would cover the cutout (display_opts.h fit).
      * On, or no cutout: zeros.
@@ -1581,7 +1661,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             layoutInDisplayCutoutMode = if (video.on(com.joeysretro.joey64.video.VideoKey.Cutout))
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
             // Ask for the screen's fastest mode at its current size while the game screen is up (Fractal 0f0cc53b77,
-            // Joey 2026-11-21: "Add it, check devices"): Android keeps many screens at 60 Hz for an app that asks for
+            // 2026-11-21): Android keeps many screens at 60 Hz for an app that asks for
             // nothing, and Steady pacing presents each frame twice at 120 Hz. `--es env N64_TOP_REFRESH=0` (dev) asks
             // for nothing, as before.
             if (devString("env")?.contains("N64_TOP_REFRESH=0") != true) topRefreshMode()?.let {
@@ -2026,7 +2106,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         NativeBridge.setColour(v.int(com.joeysretro.joey64.video.VideoKey.Brightness), v.int(com.joeysretro.joey64.video.VideoKey.Contrast), v.int(com.joeysretro.joey64.video.VideoKey.Saturation), v.int(com.joeysretro.joey64.video.VideoKey.Gamma))
         NativeBridge.setSharpen(when (v[com.joeysretro.joey64.video.VideoKey.Sharpen]) { "cas" -> 1; "fsr" -> 2; else -> 0 }, v.int(com.joeysretro.joey64.video.VideoKey.SharpenStrength))
         // The state's picture held over a start goes where the game's will with these (a game's own Crop edges, Smash's
-        // 4 lines, came after it was placed: it showed more and the game grew, Joey 2026-11-17).
+        // 4 lines, came after it was placed: it showed more and the game grew, 2026-11-17).
         held?.let { h -> runOnUiThread { h.place() } }
     }
 
@@ -2044,7 +2124,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         if (devFlag("nocap")) return value
         var top = GpuRules.upscaleTop(gpuFamily, customDriverInUse).value
         if (storageRangeMb > 0) while (top > 1 && 8 * top * top > storageRangeMb) top /= 2
-        // 2 GB devices (Joey 2026-12-06): 4x and up don't fit (killed at load, or 8 fps in swap); Settings greys them.
+        // 2 GB devices (2026-12-06): 4x and up don't fit (killed at load, or 8 fps in swap); Settings greys them.
         val lowRam = lowRamDevice
         if (lowRam && top > com.joeysretro.joey64.video.ResNote.RAM_TOP) top = com.joeysretro.joey64.video.ResNote.RAM_TOP
         if (f <= top) return value
@@ -2189,7 +2269,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     private fun applyCheats(rom: String, saveName: String, userLines: List<String>) {
         cheatKeys = headerKeys(rom) // "": a 64DD disk with no cartridge, no header
         if (saveName.isEmpty()) return
-        // The codes Hardcore keeps: the widescreen code (Joey 2026-11-16, option A), also for Hardcore turned on mid-game.
+        // The codes Hardcore keeps: the widescreen code (2026-11-16, option A), also for Hardcore turned on mid-game.
         NativeBridge.setHardcoreCodes(listOfNotNull(extrasOn.widescreenLine).toTypedArray())
         // Hardcore: no cheats (RetroAchievements' rules; the host also refuses them), 60 fps off; one pop-up says so
         // (approved part B mockup 2026-11-16, screen 7).
@@ -2262,7 +2342,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     private fun beginStart() {
         if (preparing || prepared != null) return
         // The touch controls' room in portrait before the held picture is placed: set only when they came up, the held
-        // picture went up centred and the game then drew near the top (Joey 2026-12-07, Fold 8 cover screen).
+        // picture went up centred and the game then drew near the top (2026-12-07, Fold 8 cover screen).
         if (com.joeysretro.joey64.launcher.layout.Tv.hasTouch(this))
             NativeBridge.setPortraitTop(portraitTopFor(com.joeysretro.joey64.touch.TouchStore(this).forGame(earlySaveName())))
         showHeldPicture()
@@ -2308,7 +2388,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
                     // game with no border at that moment, and a border borrowed from another slot would cut it.
                     trim = com.joeysretro.joey64.states.FramePicture.trimOf(it)
                         ?: if (slot != null && (states.savedAt(slot) ?: Long.MAX_VALUE) < BORDERS_SAVED_FROM) borrowedTrim(states, slot) else null
-                    android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)
+                    com.joeysretro.joey64.states.GameStates.decodePicture(it)
                 }
             } catch (e: Exception) { JLog.w(TAG, "held picture: can't read it: $e"); null }
             if (bmp != null) runOnUiThread {
@@ -2319,8 +2399,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
 
     /**
      * The game's border from another of its state pictures, for a picture saved before borders were kept with it
-     * (066e105c, 2026-11-17): without it the picture went up uncut and zoomed in as the game took over (Joey
-     * 2026-12-06, Thor, Banjo-Kazooie Slot 1 from 11-13: cut [0, 0, 0, 0], the game's own l 80 t 26 r 60 b 28).
+     * (066e105c, 2026-11-17): without it the picture went up uncut and zoomed in as the game took over
+     * (2026-12-06, Thor, Banjo-Kazooie Slot 1 from 11-13: cut [0, 0, 0, 0], the game's own l 80 t 26 r 60 b 28).
      * A game keeps one border, so its newest quit save or any slot that has one stands for it; null when none does.
      */
     private fun borrowedTrim(states: GameStates, skip: Int?): IntArray? {
@@ -2355,13 +2435,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     private fun startLoad(): String? = if (hardcoreFresh || roomPlay) null else askedLoad()
 
     /**
-     * Continue on Play for a start from another app (Joey 2026-11-30: "Always - loads a state from joey64 or any frontend,
+     * Continue on Play for a start from another app (2026-11-30: "Always - loads a state from joey64 or any frontend,
      * never - always starts fresh from joey64 or any frontend, ask - asks in joey64 for all scenarios"): a ROM another app
      * sent (Cocoon, ES-DE, Daijisho...), not through Joey64's own [GAME_START]. The state is always this game's own,
      * picked here, never one the other app names (its launcher extras are still dropped).
      */
-    private val outsideStart: Boolean get() = intent?.component?.className != GAME_START && intent?.data != null &&
-        intent?.getStringExtra(EXTRA_LOAD_STATE) == null
+    private val outsideStart: Boolean get() = intent?.getStringExtra(EXTRA_LOAD_STATE) == null &&
+        ((intent?.component?.className != GAME_START && intent?.data != null) ||
+            // switchGame's relaunch of a start from another app (a player report 2026-12-08, ES-DE: once a game had run
+            // in this process, the next ES-DE start came back through GAME_START and Continue on Play was skipped).
+            (intent?.component?.className == GAME_START && intent?.getBooleanExtra(EXTRA_OUTSIDE_START, false) == true))
     /** The state Continue on Play (or its Ask popup) picked for an [outsideStart]: STATE_AUTO, "slot:<n>" or null (fresh). */
     private var outsideLoad: String? = null
     /** "Play will always ..." after Y on the outside start's popup, shown as the game opens (as the launcher's EXTRA_PLAY_NOTE). */
@@ -2391,7 +2474,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         }
         pickingStart = true
         gameIo.execute {
-            val how = com.joeysretro.joey64.saves.SavesStore(this).read().continueOnPlay
+            val opts = com.joeysretro.joey64.saves.SavesStore(this).read()
+            val how = opts.continueOnPlay
             val name = earlySaveName()?.takeIf { it.isNotEmpty() }
             val states = if (how == com.joeysretro.joey64.saves.ContinueOnPlay.Never || name == null) emptyList()
                 else try { com.joeysretro.joey64.launcher.carryOnStates(GameStates(this, name).slotFiles()) }
@@ -2401,8 +2485,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
                 when {
                     states.isEmpty() -> JLog.i(TAG, "Continue on Play (${how.name}), start from another app: no state, the game starts fresh")
                     how == com.joeysretro.joey64.saves.ContinueOnPlay.Always -> {
-                        outsideLoad = if (states.any { it.slot == StateSlots.AUTO }) STATE_AUTO else null
-                        JLog.i(TAG, "Continue on Play (Always), start from another app: ${outsideLoad ?: "no auto save state, fresh"}")
+                        outsideLoad = when (val slot = com.joeysretro.joey64.launcher.alwaysSlot(states, opts.continueFrom)) {
+                            null -> null
+                            StateSlots.AUTO -> STATE_AUTO
+                            else -> STATE_SLOT + slot
+                        }
+                        JLog.i(TAG, "Continue on Play (Always, from ${opts.continueFrom.name}), start from another app: ${outsideLoad ?: "no state, fresh"}")
                     }
                     else -> {
                         JLog.i(TAG, "Continue on Play (Ask), start from another app: Pick where to start, ${states.size} states")
@@ -2536,12 +2624,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         val rom = p.rom; val saveName = p.saveName; val ddCart = p.ddCart
         gameMd5 = p.md5
         // A start the library didn't make (a frontend such as ES-DE or Daijisho, a file manager): the library never saw
-        // it start, so this play is recorded here when the game screen ends (Joey 2026-12-02: "Frontend launched games
+        // it start, so this play is recorded here when the game screen ends (2026-12-02: "Frontend launched games
         // don't show recently played"). Library starts carry EXTRA_MD5 and are recorded by the library (LibraryModel.started).
         if (launcherString(EXTRA_MD5).isNullOrEmpty() && devString("rom") == null && p.md5 != null)
             frontendPlay = FrontendPlay(p.md5, System.currentTimeMillis(), android.os.SystemClock.uptimeMillis())
         startRom = rom; startSave = saveName
         NativeBridge.setDdCart(ddCart ?: "")
+        // RetroAchievements hashes a 64DD disk as the whole file (rc_hash_n64): the dump's MD5, before any DiskFixes bytes.
+        NativeBridge.setDiskHash(if (RomFiles.isDiskName(rom)) p.md5 ?: "" else "")
         NativeBridge.setTransferPak(Array(4) { p.tpak?.get(it)?.first ?: "" }, Array(4) { p.tpak?.get(it)?.second ?: "" })
         applyControls(rom, saveName)
         extrasOn = p.extras // before applyCheats, which hands the core their codes
@@ -2551,6 +2641,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         // Settings › Emulation: Overclock, CPU core, Expansion Pak (never Off for a game that needs it). --es opts wins.
         val code = romGameCode(if (RomFiles.isDiskName(rom)) ddCart ?: "" else rom)
         gameCode = com.joeysretro.joey64.video.GameCrop.keyOf(code, gameMd5) // header code, or the MD5 key of a game with none
+        // Trim the game's border: one border for the whole play, the measured one when we have it (GameTrim).
+        val trim = com.joeysretro.joey64.video.GameTrim.of(this, code)
+        NativeBridge.setTrimFixed(trim?.get(0) ?: 0, trim?.get(1) ?: 0, trim?.get(2) ?: 0, trim?.get(3) ?: 0, trim != null)
         askMicForVoice(if (RomFiles.isDiskName(rom)) ddCart ?: "" else rom)
         com.joeysretro.joey64.video.GameCrop.edges(gameCode, video)?.let { JLog.i(TAG, "crop edges: this game's default, each edge ${it.joinToString(" ")} tenths of a line"); applyVideoDisplay() }
             ?: com.joeysretro.joey64.video.GameCrop.lines(gameCode, video)?.let { JLog.i(TAG, "crop edges: this game's default, $it lines"); applyVideoDisplay() }
@@ -2577,7 +2670,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         // RetroAchievements: signs in with the kept account first, so the game is identified as it loads.
         com.joeysretro.joey64.achievements.RaBridge.init(this)
         com.joeysretro.joey64.achievements.RaBridge.gameStarting()
-        // The recompiler's block list, one file per game (Joey 2026-11-09: "Yes, build it"): the blocks the game compiled
+        // The recompiler's block list, one file per game (2026-11-09): the blocks the game compiled
         // last time are compiled early on the compile thread as their code loads, so a scene's first compile doesn't
         // land in a frame (Flip, Mario Kart 64's race start: a 42-46 ms hitch without the list, none with it). The core
         // uses it only with the compile thread (Mali, GpuRules.settings). --es env N64_DRC_LIST=<file> or =0 (off) wins.
@@ -2586,7 +2679,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             if (!list.exists()) shippedBlockList(rom, list)
             android.system.Os.setenv("N64_DRC_LIST", list.path, true)
         }
-        // The N64 Mouse in port 1 for Mario Artist Paint Studio (Joey 2026-12-01: "On by game"); unset for other
+        // The N64 Mouse in port 1 for Mario Artist Paint Studio (2026-12-01); unset for other
         // games, since a process can start more than one. --es env N64_MOUSE=<port> wins.
         if (devString("env")?.contains("N64_MOUSE=") != true) {
             if (PakDb.mouse(gameMd5)) { android.system.Os.setenv("N64_MOUSE", "1", true); JLog.i(TAG, "P1: the N64 Mouse for this game (the stick moves it)") }
@@ -2612,10 +2705,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         micOffShown = false
         micOffPikachu = com.joeysretro.joey64.voice.SpeechModels.isPikachu(code)
         micOffWatch = speech(code) && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (speech(code) && !micOffWatch) watchMicSilenced()
         // The router's address for a hosted room's NAT-PMP (when no UPnP router answers): from the network's default
         // route, since Android's main route table that libnatpmp reads has none. --es env N64_NETPLAY_GW=<ip> wins.
         if (devString("env")?.contains("N64_NETPLAY_GW=") != true) com.joeysretro.joey64.netplay.RouterAddress.set(this)
-        // Automatic rollback (Joey 2026-11-24): the core tells the room how many inputs ahead this device can guess
+        // Automatic rollback (2026-11-24): the core tells the room how many inputs ahead this device can guess
         // (netplay/RollbackCap.kt); the room picks rollback or its shared delay. --es env N64_NETPLAY_RB_CAP wins (0 =
         // never), N64_NETPLAY_ROLLBACK=<n> still forces it on this device without asking the room (dev).
         if (roomPlay && devString("env")?.contains("N64_NETPLAY_RB_CAP=") != true) {
@@ -2626,7 +2720,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             android.system.Os.setenv("N64_NETPLAY_RB_CAP", cap.toString(), true)
             JLog.i(TAG, "netplay: this device can guess $cap inputs ahead for rollback ($mem MB, ${mhz} MHz, ${gpuFamilyKey ?: "GPU unknown"})")
         }
-        // State-request ring (Joey 2026-11-12; host state_ring.h): for a game on the wanted list the launcher sets
+        // State-request ring (2026-11-12; host state_ring.h): for a game on the wanted list the launcher sets
         // EXTRA_STATE_RING, and the host keeps a few recent states and meta.json in files/states/ring/<md5>/ for the
         // launcher to read after quit. The env lives on in the process, so it is cleared for every other start.
         // --es env N64_STATE_RING=<dir> wins (dev).
@@ -2641,6 +2735,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         // set here. The env lives on in the process, so it's cleared for every other start; --es env N64_RDP_TEXPACK wins.
         if (devString("env")?.contains("N64_RDP_TEXPACK=") != true) {
             android.system.Os.unsetenv("N64_RDP_TEXPACK")
+            if (devString("env")?.contains("N64_RDP_TEXPACK_WARM=") != true) android.system.Os.unsetenv("N64_RDP_TEXPACK_WARM")
             if (parallel) setUpTexPack(if (RomFiles.isDiskName(rom)) ddCart ?: "" else rom)
         }
         trial?.begin()
@@ -2649,6 +2744,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         if (NativeBridge.loadGame(rom, saveName)) {
             NativeBridge.start(); started = true; owner = this; gameLoaded = true
             if (trial != null) fpsHandler.postDelayed(trialWatch, TRIAL_POLL_MS)
+            prepStartedAt = android.os.SystemClock.elapsedRealtime(); fpsHandler.postDelayed(prepareWatch, PREP_POLL_MS)
             if (swapPickFailed != null) fpsHandler.postDelayed(swapWatch, SWAP_POLL_MS)
             if (micOffWatch) fpsHandler.postDelayed(micOffCheck, MIC_POLL_MS)
             if (speed != null && android.system.Os.getenv("N64_NETPLAY") == null && android.system.Os.getenv("N64_NETPLAY_SERVE") == null) {
@@ -2681,7 +2777,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         finish()
     }
 
-    /** A game that didn't start, for reports (StartFailRecords, Joey 2026-11-30): its ID, why, and the file's format. */
+    /** A game that didn't start, for reports (StartFailRecords, 2026-11-30): its ID, why, and the file's format. */
     private fun keepStartFail(why: com.joeysretro.joey64.launcher.GameStartFailed.Why) {
         val file = launcherString(EXTRA_SOURCE_NAME) ?: intent?.data?.let { try { displayName(it) } catch (e: Exception) { null } }
         com.joeysretro.joey64.reports.StartFailRecords.keep(this, knownMd5() ?: gameMd5, why.name.lowercase(), file)
@@ -2706,15 +2802,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
                 fpsHandler.postDelayed({ if (!destroyed && !isFinishing) finish() }, GPU_LOST_CLOSE_MS)
                 return
             }
-            val noIpl = why == 2
-            val why2 = when (why) { 2 -> " (no 64DD IPL BIOS for the disk's region)"; 3 -> " (netplay: lost the connection to the room)"
+            val noIpl = why == 2 || why == 9
+            val why2 = when (why) { 2 -> " (no 64DD IPL BIOS for the disk's region)"; 9 -> " (no 64DD IPL BIOS for a development disk: IPL_DEV.n64 or IPL.n64)"; 3 -> " (netplay: lost the connection to the room)"
                 4 -> " (netplay: can't reach the room)"; 5 -> " (netplay: the room turned this player down)"
                 6 -> " (netplay: this ROM isn't the host's)"; 8 -> " (netplay: the host closed the room)"; else -> "" }
             JLog.e(TAG, "the core shut down: the game stopped$why2, closing the game screen")
             // Not the GPU's doing: the start doesn't count against Auto's trial (a no-op once a frame was drawn).
             cancelTrial()
             // Only a missing IPL is asked for; a damaged disk or disk save just goes back.
-            if (noIpl) intent?.let { com.joeysretro.joey64.launcher.GameStartFailed.diskNeedsBios(it) }
+            if (noIpl) intent?.let { com.joeysretro.joey64.launcher.GameStartFailed.diskNeedsBios(it, development = why == 9) }
             // Netplay: the room was lost, couldn't be reached, turned this player down, or has another copy (approved netplay screens).
             // A quit the player asked for stops the room's wait (joey64_netplay_abort), and the core then says the
             // connection was lost or the room can't be reached: no problem screen for that.
@@ -2851,7 +2947,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         }
     }
 
-    // ---- reports (approved reports mockup, version A, Joey 2026-11-08) ----------------------------------
+    // ---- reports (approved reports mockup, version A, 2026-11-08) ----------------------------------
     // Send reports on: this play session (time at normal speed, frames run and drawn) goes to files/reports,
     // and the library sends it with the next report. Off: nothing is recorded. Dev starts (--es env/opts,
     // renderer or driver overrides) are tests, not play: not recorded either.
@@ -3089,7 +3185,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     private fun slotViews(st: GameStates): List<com.joeysretro.joey64.launcher.ingame.SlotView> =
         st.slotFiles().map { f ->
             val bmp = f.picture?.let {
-                android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 })
+                com.joeysretro.joey64.states.GameStates.decodePicture(it, 2)
             }
             com.joeysretro.joey64.launcher.ingame.SlotView(f.slot, slotName(f.slot), f.savedAt,
                 bmp?.asImageBitmap())
@@ -3191,6 +3287,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         }
         // The trial card's B: the start doesn't count against the driver (it wasn't given its time).
         override fun gpuQuit() { cancelTrial(); trial = null; quit() }
+        override fun prepareSkip() {
+            prepSkipped = true
+            NativeBridge.corePrepareSkip()
+            if (overlay?.screen is com.joeysretro.joey64.launcher.ingame.PauseScreen.Preparing) overlay?.screen = null
+            JLog.i(TAG, "Preparing graphics: skipped")
+        }
         override fun gpuStart(send: Boolean) {
             GpuTrial(trialStore(), packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString(), trialGpuName, trialChain.size).told()
             if (send) {
@@ -3221,7 +3323,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             stateHandler.post {
                 val savedAt = if (save) null else st.savedAt(slot)
                 // A save closes the menu as soon as the moment is taken; writing it goes on behind the game
-                // (2026-11-14, Joey: "saving states takes too long": the menu stayed 1-4 s on the Thor).
+                // (2026-11-14, : the menu stayed 1-4 s on the Thor).
                 var closed = false
                 val ok = if (save) st.save(slot) { closed = true; runOnUiThread { closeMenu() } } else st.load(slot, undoable = true)
                 // A state loaded by hand: the game is somewhere real again, so quitting writes the auto slot.
@@ -3254,7 +3356,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             val undo = if (save) st.undoSavePending()?.let { u -> slotName(u.slot) + getString(R.string.common_separator) + (u.savedAt?.let { slotDate(it) } ?: getString(R.string.ingame_undo_row_empty)) }
                 else if (com.joeysretro.joey64.achievements.RaHardcore.on()) null
                 else st.undoLoadSlot()?.let { getString(R.string.ingame_undo_row_before, slotName(it).lowercase()) }
-            // The slot the undo is about: the header names it while the undo row has focus (Joey 2026-11-29: "Yes, fix it").
+            // The slot the undo is about: the header names it while the undo row has focus (2026-11-29).
             val undoSlot = if (undo == null) null else if (save) st.undoSavePending()?.slot else st.undoLoadSlot()
             runOnUiThread {
                 if (menuOpen && overlay?.screen != null) overlay?.screen = com.joeysretro.joey64.launcher.ingame.PauseScreen.Picker(save, views, focus, undo, undoSlot)
@@ -3562,7 +3664,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             resources.getQuantityString(R.plurals.ingame_turbo_press_normally, all.size, com.joeysretro.joey64.controls.turboNames(com.joeysretro.joey64.launcher.text.ContextWords(this), all, and = true)))
     }
 
-    // ---- Swap D-pad (Joey 2026-11-13: "add it as a hotkey option") ----
+    // ---- Swap D-pad (2026-11-13) ----
 
     /** The Swap D-pad hotkey's switch, for this play only: the next game starts with the D-pad as set in Controls. */
     private var dpadSwapped = false
@@ -3773,7 +3875,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             netLeftSaid = netLeftSaid or n.left
             val p = n.playersIn(newLeft).first()
             // Player 1 is the host: its room closes with it, so there's nothing to carry on in. Back to the library,
-            // which says "The host closed the room" (Joey 2026-11-12).
+            // which says "The host closed the room" (2026-11-12).
             if (p == 1 && !n.hosting && netMe != 1) {
                 JLog.i(TAG, "netplay: the host closed the room, back to the library")
                 netStats.end = "hostclosed"
@@ -3839,7 +3941,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
                 else if (!savesOpts.saveOnQuit) null.also { JLog.i(TAG, "states: Save on quit is off, no quit save written") }
                 else st.takeQuit()
             if (shot != null) {
-                // Written once the library is back (Joey 2026-11-13: "why does quitting a game take so long?": 8 s on
+                // Written once the library is back (2026-11-13: 8 s on
                 // the Thor's SD card, all of it this write; taking it is 0.15 s). The recovery state stays until the
                 // quit save is in, so a write that doesn't finish loses nothing; the next game's start waits for it.
                 keepRecovery = true
@@ -3924,6 +4026,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         // library's Play after Quit to library): the task keeps the library under the new game screen, so its Quit to
         // library goes back there (2026-11-07: CLEAR_TASK here sent every second game's quit to the home screen).
         val clearTask = owner != null
+        // A start from another app stays one through the relaunch, so Continue on Play is looked at there.
+        val fromOutside = outsideStart
         // The game before is closed on purpose: nothing to recover for it (only its own; another game's stays, F3).
         val closing = owner?.states?.saveName
         // The process is ended for the new game before the old screen's onDestroy runs: a start that hadn't shown a
@@ -3962,6 +4066,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
                     }
                     putExtra(EXTRA_ROM_PATH, rom)
                     putExtra(EXTRA_SAVE_NAME, saveName)
+                    if (fromOutside) putExtra(EXTRA_OUTSIDE_START, true) else removeExtra(EXTRA_OUTSIDE_START)
                     md5?.let { putExtra(EXTRA_KNOWN_MD5, it) } ?: removeExtra(EXTRA_KNOWN_MD5)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     if (clearTask) addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -3990,7 +4095,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     /**
      * Hides the status and navigation bars. Also in onCreate, before the window first shows: started by another
      * launcher (JoeyOS), the navigation bar showed while the game loaded, since focus (above) only comes once it has
-     * (Joey 2026-11-11). From Joey64's own library the bars were already hidden, so it didn't show there.
+     * (2026-11-11). From Joey64's own library the bars were already hidden, so it didn't show there.
      */
     private fun hideSystemBars() {
         // Install the decor first: called from onCreate (before any setContentView), PhoneWindow.getInsetsController()
@@ -4550,7 +4655,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     }
 
     private fun playMacro(p: Int, m: com.joeysretro.joey64.controls.Macro) {
-        if (com.joeysretro.joey64.achievements.RaHardcore.on()) { popHardcore(R.string.ingame_hardcore_off_macros); return } // Joey 2026-11-16: no macros in Hardcore
+        if (com.joeysretro.joey64.achievements.RaHardcore.on()) { popHardcore(R.string.ingame_hardcore_off_macros); return } // 2026-11-16: no macros in Hardcore
         val steps = m.steps
         NativeBridge.playMacro(p, IntArray(steps.size) { steps[it].mask() },
             IntArray(steps.size) { PlayerInput.toRetroStick(steps[it].stickXY().first) },
@@ -4628,7 +4733,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             // Then a macro on hotkey button + this button.
             val hp = playerFor(event.device, event.deviceId)
             if (hp >= 0 && macroKey(hp, code, event, withHotkey = true)) return true
-            // A pad with no Back key: hotkey button + Y opens the pause menu (Joey 2026-11-27, queue 5n: "Select + Y";
+            // A pad with no Back key: hotkey button + Y opens the pause menu (2026-11-27, queue 5n: "Select + Y";
             // + X is the stats overlay), while the Pause menu hotkey is still Back on its own and no hotkey has + Y.
             // It opens on Y's press, as the pause menu hotkey does; nothing waits on Y's release (audit 0.2.9 item 10: a lost
             // release left Y held in the game and opened the menu on the next Y).
@@ -4648,7 +4753,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         if (inputLat && event.action == KeyEvent.ACTION_DOWN) noteInputLat(event.eventTime, true, 0)
         // A trigger whose axis has moved on this pad gives the game its axis only (past Stick feel's threshold): its
         // key copy, which many pads send at the first touch, would press L2 / R2 on a light squeeze (ARMSX2
-        // 00c63a3b54, Joey 2026-11-21: "Add it, test pads"). A release always goes through.
+        // 00c63a3b54, 2026-11-21). A release always goes through.
         val axisTrigger = (code == KeyEvent.KEYCODE_BUTTON_L2 && analogTriggers[event.deviceId]?.and(1) == 1) ||
             (code == KeyEvent.KEYCODE_BUTTON_R2 && analogTriggers[event.deviceId]?.and(2) == 2)
         when (event.action) {
@@ -4756,7 +4861,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     @Volatile private var fileNeedsFolder: String? = null
 
     /**
-     * Asks once for the folder of a file:// game (GammaOS Nano; Joey 2026-11-30, "Ask for the folder"): Android's folder
+     * Asks once for the folder of a file:// game (GammaOS Nano; 2026-11-30): Android's folder
      * picker opens at that folder; a grant that holds the file starts the game again through it, anything else closes
      * the game screen as a start that couldn't read its ROM.
      */
@@ -4797,7 +4902,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         if (overlay?.results?.dispatchResult(requestCode, resultCode, data) != true) super.onActivityResult(requestCode, resultCode, data)
     }
 
-    // In a netplay room (2026-11-10, Joey: "Wi-Fi lock first"): a low-latency Wi-Fi lock while the game is on screen,
+    // In a netplay room (2026-11-10): a low-latency Wi-Fi lock while the game is on screen,
     // so Wi-Fi power saving doesn't hold packets back (Android applies it only in the foreground with the screen on).
     // Dev: --es env N64_NETPLAY_WIFILOCK=0 leaves it off, for the before/after.
     private var netWifiLock: android.net.wifi.WifiManager.WifiLock? = null
@@ -4943,6 +5048,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
 
     override fun onDestroy() {
         io.github.mainui.stateapi.Joey64States.detach(this) // MainUI State API
+        micSilencedCb?.let { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).unregisterAudioRecordingCallback(it) }
+        micSilencedCb = null
         // The Hardcore pause-hold thread, if one was made (audit 0.2.10 Low 2: one idle thread per game screen otherwise).
         if (pauseHoldLazy.isInitialized()) pauseHoldThread.shutdownNow()
         if (trialRestarting) { super.onDestroy(); return }
@@ -5106,7 +5213,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             }
         }
         // adb shell am broadcast -a com.joeysretro.joey64.HARDCORE --ez on true|false  -> RetroAchievements Hardcore on or off
-        // for the running game (on restarts it; RaHardcore). The Settings row and its pop-ups come with Joey's mockups.
+        // for the running game (on restarts it; RaHardcore). The Settings row and its pop-ups come with their mockups.
         debugHardcore = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, i: Intent) {
                 if (owner == null) { JLog.w(TAG, "HARDCORE: no game running"); return }
@@ -5155,10 +5262,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         private const val SHUTDOWN_POLL_MS = 500L
         /** The driver trial's watch (approved gputry mockup 2026-11-15): how often, and how long a start gets. */
         private const val TRIAL_POLL_MS = 500L
+        private const val PREP_POLL_MS = 200L
+        private const val PREP_SHOW_AFTER_MS = 500L
+        /** The watch gives up after this long without a picture (a stuck start is the trial's and the hang monitor's). */
+        private const val PREP_WATCH_MAX_MS = 300_000L
+        private const val PREP_RATE_MS = 8_000L
         /** [swapWatch]: failed swapchain creates in a row (one every 250 ms, so 5 s) that make a picked driver a failed load. */
         private const val SWAP_FAIL_TRIES = 20
         private const val SWAP_POLL_MS = 1_000L
-        /** When in a play with a texture pack its picture is taken (Joey 2026-11-15): past the title screens in most games. */
+        /** When in a play with a texture pack its picture is taken (2026-11-15): past the title screens in most games. */
         private const val TEXPACK_SHOT_MS = 60_000L
         private const val SPEED_POLL_MS = 1_000L
         private const val SPEED_FLUSH_MS = 30_000L
@@ -5180,6 +5292,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         /** switchGame -> the next process: the ROM already unpacked, and its save name. */
         const val EXTRA_ROM_PATH = "com.joeysretro.joey64.ROM_PATH"
         const val EXTRA_SAVE_NAME = "com.joeysretro.joey64.SAVE_NAME"
+        /** switchGame -> the next process: this game was sent by another app, so Continue on Play applies ([outsideStart]). */
+        const val EXTRA_OUTSIDE_START = "com.joeysretro.joey64.OUTSIDE_START"
         /** The launcher: load this state once the game is up, [STATE_AUTO] (Continue) or [STATE_RECOVERY] (after a crash). */
         const val EXTRA_LOAD_STATE = "com.joeysretro.joey64.LOAD_STATE"
         /** The launcher: [EXTRA_LOAD_STATE] is a state the user chose to play in Casual with Hardcore wanted ("Play from this state?"). */
@@ -5228,7 +5342,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         /** Extras only Joey64's own starts may carry ([fromJoey64]); a start from another app has them dropped. */
         private val LAUNCHER_EXTRAS = listOf(EXTRA_ROM_PATH, EXTRA_SAVE_NAME, EXTRA_LOAD_STATE, EXTRA_SOURCE_URI, EXTRA_SOURCE_NAME,
             EXTRA_TITLE, EXTRA_MD5, EXTRA_GAME_CODE, EXTRA_KNOWN_MD5, EXTRA_DD_CART, EXTRA_NETPLAY_HOST, EXTRA_NETPLAY_JOIN, EXTRA_NETPLAY_NAME,
-            EXTRA_NETPLAY_KEYS, EXTRA_NETPLAY_KEY, EXTRA_PLAY_NOTE, EXTRA_CASUAL_STATE, EXTRA_WAS_HARDCORE, EXTRA_HARDCORE_PLAY,
+            EXTRA_NETPLAY_KEYS, EXTRA_NETPLAY_KEY, EXTRA_PLAY_NOTE, EXTRA_CASUAL_STATE, EXTRA_WAS_HARDCORE, EXTRA_HARDCORE_PLAY, EXTRA_OUTSIDE_START,
             com.joeysretro.joey64.launcher.library.GameLauncher.EXTRA_IS_DISK, com.joeysretro.joey64.launcher.library.GameLauncher.EXTRA_NEEDS_CART)
         const val STATE_AUTO = "auto"
         /** Play's popup set Continue on Play (Y, Always do this; approved E4 2026-11-11): the line shown as the game opens. */

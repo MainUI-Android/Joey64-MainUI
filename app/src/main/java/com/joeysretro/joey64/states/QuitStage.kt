@@ -7,8 +7,8 @@ import java.io.IOException
 import java.util.Properties
 
 /**
- * A quit save waiting to go into the data folder (2026-11-14, Joey: "exiting a game and trying to get back into that
- * game or another has a delay"): Joey64's own storage takes it in a few tenths of a second, where the Thor's SD card
+ * A quit save waiting to go into the data folder (2026-11-14):
+ * Joey64's own storage takes it in a few tenths of a second, where the Thor's SD card
  * took 1.5-8 s, and [GameStates] shows it as the Auto save state until it's in. One per game, in
  * `files/quitsave/<save name>/`: `mem` (the core's state as it gave it, unpacked: packing it took longer than the
  * write), `achv` (the achievements' progress, when there is some), `picture.png`, `info.properties` (saved_at, keep).
@@ -32,7 +32,7 @@ internal object QuitStage {
         fun mem(): ByteArray = File(dir, STATE).readBytes()
         fun achv(): ByteArray? = File(dir, ACHV).takeIf { it.isFile }?.readBytes()
         fun vru(): ByteArray? = File(dir, VRU).takeIf { it.isFile }?.readBytes()
-        fun picture(): ByteArray? = try { File(dir, PICTURE).takeIf { it.isFile }?.readBytes() } catch (e: IOException) { null }
+        fun picture(): ByteArray? = try { File(dir, PICTURE).takeIf { it.isFile }?.readBytes() } catch (e: IOException) { null } catch (e: OutOfMemoryError) { null } // report 1385: shown without its picture
     }
 
     fun rootOf(context: Context) = File(context.filesDir, DIR)

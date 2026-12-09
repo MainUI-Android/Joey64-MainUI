@@ -500,7 +500,7 @@
     <string name="about_whats_new">%1$s 更新内容</string>
     <string name="driver_add">添加驱动…</string>
     <string name="driver_add_line">适用于本设备的驱动 .zip 包（meta.json + .so）</string>
-    <string name="driver_add_off">仅限 Adreno GPU。当前设备为 %1$s。</string>
+    <string name="driver_add_off">仅限 Adreno 和 Mali GPU。当前设备为 %1$s。</string>
     <string name="driver_another_gpu">其他 GPU</string>
     <string name="driver_card_from">来源</string>
     <string name="driver_card_file">驱动文件</string>
@@ -646,6 +646,14 @@
     </plurals>
     <string name="texpack_short_smaller">需要 %1$s，目前剩余 %2$s。请释放空间，或仅添加较小的材质包。</string>
     <string name="texpack_short">需要 %1$s，目前剩余 %2$s。请释放存储空间。</string>
+    <plurals name="texpack_add_note_file_place">
+        <item quantity="other">将放入你的数据文件夹（%3$s）：%1$s，该处剩余 %2$s。原文件不会被修改，添加完成后可以删除。</item>
+    </plurals>
+    <plurals name="texpack_add_note_folder_place">
+        <item quantity="other">将放入你的数据文件夹（%3$s）：%1$s，该处剩余 %2$s。原文件夹不会被修改，添加完成后可以删除。</item>
+    </plurals>
+    <string name="texpack_short_place">数据文件夹（%3$s）需要 %1$s，该处剩余 %2$s。请释放存储空间。</string>
+    <string name="texpack_short_place_smaller">数据文件夹（%3$s）需要 %1$s，该处剩余 %2$s。请释放存储空间，或只添加较小的材质包。</string>
     <plurals name="texpack_add_note_file">
         <item quantity="other">将复制到 Joey64 存储空间（%1$s，可用 %2$s）。原文件不会被修改，导入完成后即可删除。</item>
     </plurals>
@@ -655,7 +663,9 @@
     <string name="texpack_doesnt_fit">%1$s · 空间不足</string>
     <string name="texpack_left_out">已跳过：%1$s</string>
     <string name="texpack_left_out_item">%1$s（%2$s）</string>
-    <string name="texpack_add_them">添加</string>
+    <plurals name="texpack_add_them">
+        <item quantity="other">添加</item>
+    </plurals>
     <plurals name="texpack_add_fit">
         <item quantity="other">添加可容纳的 %1$d 个</item>
     </plurals>
@@ -1123,6 +1133,7 @@
     <string name="bios_cancel">取消</string>
     <string name="bios_needed_title">此游戏需要 64DD BIOS</string>
     <string name="bios_needed_note">64DD 磁盘游戏需要通过 64DD BIOS 启动。请选择包含日版 v1.2 文件的文件夹，Joey64 会保存一份副本。</string>
+    <string name="bios_needed_note_dev">开发版磁盘需要通过开发版 64DD BIOS 启动。请选择包含该文件的文件夹，Joey64 会保存一份副本。</string>
     <string name="bios_cart_none_in_folder">该文件夹中未找到 %1$s</string>
     <string name="bios_cart_needed_title">此磁盘需要 %1$s</string>
     <string name="bios_cart_needed_note">%1$s 需要配合 %2$s 卡带运行。请选择包含该卡带的文件夹，Joey64 会将其添加到游戏库。</string>
@@ -1305,8 +1316,6 @@
     <string name="reports_already_sending">正在发送中</string>
     <string name="reports_report_id">报告 ID</string>
     <string name="reports_new_id_made">已生成新 ID</string>
-    <string name="reports_reset_value">"重置  ›"</string>
-    <string name="reports_id_detail">一串随机编号，不关联您的个人身份或设备</string>
     <string name="reports_ask_title">帮助改进 Joey64？</string>
     <string name="reports_ask_text">是否允许发送游戏运行情况、缺失封面与崩溃报告？不包含个人隐私信息，您随时可在“设置 › 关于”中关闭。</string>
     <string name="reports_no_thanks">不了，谢谢</string>
@@ -2386,6 +2395,12 @@
     <string name="saves_choice_continue_ask_detail">每次启动都会询问。</string>
     <string name="saves_choice_continue_always">总是</string>
     <string name="saves_choice_continue_always_detail">从自动即时存档继续。</string>
+    <string name="saves_row_continue_from">继续自</string>
+    <string name="saves_continue_from_help">“启动时继续游戏”设为“总是”时，从哪个即时存档继续。</string>
+    <string name="saves_choice_from_auto">自动即时存档</string>
+    <string name="saves_choice_from_auto_detail">从退出时生成的自动即时存档继续。</string>
+    <string name="saves_choice_from_manual">手动即时存档</string>
+    <string name="saves_choice_from_manual_detail">跳过自动即时存档，从你最后一次手动即时存档继续。</string>
     <string name="saves_choice_backups_on_start">启动时</string>
     <string name="saves_choice_backups_on_start_detail">启动游戏时，若存档有变化就备份</string>
     <string name="saves_choice_backups_daily">每天</string>
@@ -3405,4 +3420,29 @@
     <string name="field_hide_password">隐藏密码</string>
     <string name="texpack_the_file">该文件</string>
     <string name="texpack_the_folder">该文件夹</string>
+    <string name="prepgfx_title">正在准备图形</string>
+    <string name="prepgfx_text">Joey64 已更新，因此需要重新构建此游戏的图形。每次更新只需一次；下次启动会跳过。</string>
+    <string name="prepgfx_count">%1$d / %2$d</string>
+    <string name="prepgfx_left">大约还剩 %1$d 秒</string>
+    <string name="prepgfx_starting">正在启动</string>
+    <string name="reports_id_line">如需删除你的报告，请提供此 ID · 按 A 复制</string>
+    <string name="reports_make_new_id">生成新 ID</string>
+    <string name="reports_make_new_id_line">之后的报告将无法与之前的报告关联</string>
+    <string name="video_choice_landscape_detail">横屏，两个方向均可</string>
+    <string name="video_choice_orient_auto_detail">随设备方向旋转</string>
+    <string name="video_choice_orient_portrait_detail">竖屏，两个方向均可</string>
+    <string name="video_orient_game_note">仅限此游戏。游戏库将保留“全部游戏”的设置（%1$s）。</string>
+    <string name="video_orient_lib_held">%1$s</string>
+    <string name="video_orient_lib_turns">随设备方向旋转</string>
+    <string name="video_orient_use">应用范围</string>
+    <string name="video_orient_use_both">游戏和游戏库</string>
+    <string name="video_orient_use_both_detail">游戏库、菜单和游戏均按此方向显示</string>
+    <string name="video_orient_use_games">仅游戏</string>
+    <string name="video_orient_use_games_detail">游戏库随设备方向旋转（与之前一致）</string>
+    <string name="video_orient_use_library">仅游戏库</string>
+    <string name="video_orient_use_library_detail">游戏随设备方向旋转</string>
+    <string name="video_orient_value_both">%1$s · 游戏和游戏库</string>
+    <string name="video_orient_value_library">%1$s · 仅游戏库</string>
+    <string name="video_orient_which">屏幕方向</string>
+    <string name="video_orient_which_game">屏幕方向 · 此游戏</string>
 </resources>

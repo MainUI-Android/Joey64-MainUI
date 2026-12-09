@@ -13,6 +13,19 @@ class GpuRulesTest {
 
     private fun env(f: GpuRules.Family) = GpuRules.settings(f).associate { it.key to it.value }
 
+    @Test fun adreno610And613SingleThreadedOnTurnip() {
+        val st = "PARALLEL_RDP_SINGLE_THREADED_COMMAND"
+        // our Turnip loaded: the name is Turnip's (Duo Lite 610, RG 55G1 613 on the 0.2.14 candidate)
+        assertEquals("1", env(GpuRules.family(adreno, "Turnip Adreno (TM) 610", null))[st])
+        assertEquals("1", env(GpuRules.family(adreno, "Turnip Adreno (TM) 613", null))[st])
+        // the Qualcomm driver keeps the ring (the 613 was mixed there on 11-22)
+        assertNull(env(GpuRules.family(adreno, "Adreno (TM) 610", null))[st])
+        assertNull(env(GpuRules.family(adreno, "Adreno (TM) 613", null))[st])
+        // other 6xx below 650 not measured: the ring
+        assertNull(env(GpuRules.family(adreno, "Turnip Adreno (TM) 618", null))[st])
+        assertNull(env(GpuRules.family(adreno, "Turnip Adreno (TM) 640", null))[st])
+    }
+
     @Test fun thorAndPortal740() {
         val f = GpuRules.family(adreno, "Adreno (TM) 740", null)
         assertEquals(740, f.model)
@@ -40,7 +53,7 @@ class GpuRulesTest {
         // 8x: system driver, and parallel-RDP on it
         assertEquals(GpuRules.Driver.SYSTEM, GpuRules.autoDriver(f, 8).value)
         assertEquals("parallel", GpuRules.autoRenderer(true, true, false, f, upscale = 8).value)
-        // 4x: system driver + parallel-RDP too (Joey 2026-11-09)
+        // 4x: system driver + parallel-RDP too (2026-11-09)
         assertEquals(GpuRules.Driver.SYSTEM, GpuRules.autoDriver(f, 4).value)
         assertEquals("parallel", GpuRules.autoRenderer(true, true, false, f, upscale = 4).value)
         // 1x and 2x: the system driver too (2026-11-10), and parallel-RDP on it, never GLideN64
@@ -160,10 +173,13 @@ class GpuRulesTest {
         assertEquals("parallel", GpuRules.autoRenderer(true, true, false, f, GpuRules.littleCoresOnly(flip)).value)
     }
 
-    @Test fun lastImpactGetsGliden() {
-        // SM64 Last Impact by its MD5 (either case); plain SM64 and an unknown game have no per-game renderer
-        assertEquals("gliden64", GpuRules.gameRenderer("70059d4d7ba7ac0f0741b44aec8b44dc")?.value)
-        assertEquals("gliden64", GpuRules.gameRenderer("70059D4D7BA7AC0F0741B44AEC8B44DC")?.value)
+    @Test fun gameRendererByMd5() {
+        // SM64 Last Impact runs on parallel-RDP since the core's negative-far fix (2026-12-08), in either case;
+        // Onegai Monsters keeps GLideN64 (either case); plain SM64 and an unknown game have no per-game renderer
+        assertEquals(null, GpuRules.gameRenderer("70059d4d7ba7ac0f0741b44aec8b44dc"))
+        assertEquals(null, GpuRules.gameRenderer("70059D4D7BA7AC0F0741B44AEC8B44DC"))
+        assertEquals("gliden64", GpuRules.gameRenderer("3796829f54958ce103dcf5e3e8eb80b4")?.value)
+        assertEquals("gliden64", GpuRules.gameRenderer("3796829F54958CE103DCF5E3E8EB80B4")?.value)
         assertEquals(null, GpuRules.gameRenderer("20b854b239203baf6c961b850a4a51a2"))
         assertEquals(null, GpuRules.gameRenderer(null))
     }
@@ -181,6 +197,11 @@ class GpuRulesTest {
         assertEquals(610, GpuRules.family(adreno, "PurpleVK-public Adreno 610 (git-62ac221a33)", null).model)
         assertEquals(830, GpuRules.family(adreno, "Adreno 830v1", null).model)
         assertEquals(613, GpuRules.family(adreno, "PurpleVK-public Adreno 610 (git-62ac221a33)", "Adreno613v1").model)
+        // Turnip's names for the A635 family (report 1361: 642L) have no number: 635, in the 600-649 rules
+        for (n in listOf("Adreno 7c+ Gen 3", "Turnip Adreno 7c+ Gen 3 Lite", "Adreno 8c Gen 3"))
+            assertEquals(635, GpuRules.family(adreno, n, null).model)
+        assertEquals(642, GpuRules.family(adreno, "Adreno 7c+ Gen 3", "Adreno642Lv1").model)
+        assertEquals(GpuRules.Driver.ARMSX2, GpuRules.autoDriver(GpuRules.family(adreno, "Adreno 7c+ Gen 3", null)).value)
         assertEquals(GpuRules.Driver.SYSTEM, GpuRules.autoDriver(GpuRules.family(adreno, "Adreno (TM) 530", null)).value)
         val other = GpuRules.family(0x1010, "PowerVR B-Series BXM-8-256", null)
         assertEquals(GpuRules.Vendor.OTHER, other.vendor)
@@ -222,7 +243,7 @@ class GpuRulesTest {
         assertEquals(GpuTrial.Pick(0, "trial at level 0"), GpuTrial(st, "2", "Adreno (TM) 999", 3).decide())
     }
 
-    /** Joey 2026-12-06, "Need a 2nd game" (report 826: one dump that never draws took a phone down to GLideN64). */
+    /** 2026-12-06 (report 826: one dump that never draws took a phone down to GLideN64). */
     @Test fun oneGameFailingMovesOnlyThatGame() {
         val st = MapStore()
         fun t(g: String) = GpuTrial(st, "1", "Adreno (TM) 660", 4, g)
@@ -432,5 +453,18 @@ class GpuRulesTest {
         assertTrue(w.building(raw(4, 1), 500)) // 2 s of building: the cap
         assertFalse(w.building(raw(4, 1), 500)) // a driver stuck in its compiler still fails
         assertEquals(2_000L, w.buildingMs)
+    }
+    // Preparing graphics only where every CPU core is a little one (2026-12-07).
+    @Test fun prepareOnlyOnLittleCores() {
+        val mali = GpuRules.family(arm, "Mali-G52 MC2", null)
+        assertEquals("1", GpuRules.settings(mali, littleCoresOnly = true).associate { it.key to it.value }["N64_RDP_PREPARE"])
+        assertEquals(null, GpuRules.settings(mali).associate { it.key to it.value }["N64_RDP_PREPARE"])
+        // the present lead by chip, Mali only (2026-12-09)
+        fun lead(f: GpuRules.Family, p: String?) = GpuRules.settings(f, platform = p).associate { it.key to it.value }["N64_PACE_BASE_US"]
+        assertEquals("18000", lead(mali, "ums512"))
+        assertEquals("18000", lead(mali, "rk356x"))
+        assertEquals(null, lead(mali, "mt6768"))
+        assertEquals(null, lead(mali, null))
+        assertEquals(null, lead(GpuRules.family(adreno, "Adreno (TM) 610", null), "ums512"))
     }
 }
