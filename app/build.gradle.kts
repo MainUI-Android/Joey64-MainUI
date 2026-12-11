@@ -100,8 +100,8 @@ android {
         minSdk = 29
         // Google Play: new apps and updates target Android 16 (API 36) since 2026-08-31.
         targetSdk = 36
-        versionCode = System.getenv("MAINUI_VERSION_CODE")?.toInt() ?: 23
-        versionName = System.getenv("MAINUI_VERSION_NAME") ?: "0.2.14"
+        versionCode = System.getenv("MAINUI_VERSION_CODE")?.toInt() ?: 24
+        versionName = System.getenv("MAINUI_VERSION_NAME") ?: "0.2.15"
         ndk { abiFilters += "arm64-v8a" }
         // 16 KB page alignment for the host and the driver hooks (Google Play rejects 4 KB-aligned libraries; NDK 27
         // still links at 4 KB by default). The core and librashader get theirs in their own builds.

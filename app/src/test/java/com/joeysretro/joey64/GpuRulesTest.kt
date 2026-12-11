@@ -26,6 +26,19 @@ class GpuRulesTest {
         assertNull(env(GpuRules.family(adreno, "Turnip Adreno (TM) 640", null))[st])
     }
 
+    @Test fun adreno610To640CopyAlias() {
+        val ca = "N64_RDP_SMART_COPY_ALIAS"
+        // our Turnip and the system driver alike (Duo Lite 610, RG 55G1 613; the rest of the 610-640 share the rule)
+        assertEquals("1", env(GpuRules.family(adreno, "Turnip Adreno (TM) 610", null))[ca])
+        assertEquals("1", env(GpuRules.family(adreno, "Turnip Adreno (TM) 613", null))[ca])
+        assertEquals("1", env(GpuRules.family(adreno, "Adreno (TM) 613", null))[ca])
+        assertEquals("1", env(GpuRules.family(adreno, "Adreno (TM) 640", null))[ca])
+        // the Adreno 650 and up, and Mali (no gain there): off
+        assertNull(env(GpuRules.family(adreno, "Adreno (TM) 650", null))[ca])
+        assertNull(env(GpuRules.family(adreno, "Adreno (TM) 740", null))[ca])
+        assertNull(env(GpuRules.family(arm, "Mali-G52 MC2", null))[ca])
+    }
+
     @Test fun thorAndPortal740() {
         val f = GpuRules.family(adreno, "Adreno (TM) 740", null)
         assertEquals(740, f.model)
@@ -68,15 +81,24 @@ class GpuRulesTest {
         val t = GpuRules.family(adreno, "Adreno (TM) 740", null)
         assertEquals(GpuRules.Driver.ARMSX2, GpuRules.autoDriver(t, 8).value)
         assertEquals("gliden64", GpuRules.autoRenderer(true, true, false, t, upscale = 8).value)
-        // Duo stays 2x with Turnip; Mali untouched
-        assertEquals(2, GpuRules.upscaleTop(GpuRules.family(adreno, "Turnip Adreno (TM) 722", null), customDriver = true).value)
+        // Turnip on the Duo runs to 4x like every Adreno (the 2x cap was lifted 2026-12-09)
+        assertEquals(4, GpuRules.upscaleTop(GpuRules.family(adreno, "Turnip Adreno (TM) 722", null), customDriver = true).value)
     }
 
     @Test fun duo722() {
         val f = GpuRules.family(adreno, "Turnip Adreno (TM) 722", null)
         assertEquals(GpuRules.Driver.ARMSX2, GpuRules.autoDriver(GpuRules.family(adreno, "Adreno (TM) 722", null)).value)
         assertEquals(mapOf("PARALLEL_RDP_SINGLE_THREADED_COMMAND" to "1", "N64_RSP_BJIT" to "1", "mupen64plus-parallel-rdp-synchronous" to "True", "N64_RDP_NATIVE_FIRST" to "1", "N64_RDP_PREBUILD" to "0", "N64_GPU_TURBO" to "3"), env(f))
-        assertEquals(2, GpuRules.upscaleTop(f).value)
+        // Turnip at 1x/2x; 4x (and 8x, capped to 4x by the 128 MB storage range) on the system driver with parallel-RDP
+        assertEquals(GpuRules.Driver.ARMSX2, GpuRules.autoDriver(f, 2).value)
+        assertEquals(GpuRules.Driver.SYSTEM, GpuRules.autoDriver(f, 4).value)
+        assertEquals(GpuRules.Driver.SYSTEM, GpuRules.autoDriver(f, 8).value)
+        assertEquals("parallel", GpuRules.autoRenderer(true, true, false, f, upscale = 4).value)
+        assertEquals("gliden64", GpuRules.autoRenderer(true, true, false, f, upscale = 2).value)
+        assertEquals(GpuRules.Driver.SYSTEM, GpuRules.chain(f, 34, 4).value.first())
+        // no 2x cap on either driver: Turnip stops at 4x, the system driver at the storage range's 4x at start
+        assertEquals(4, GpuRules.upscaleTop(f, customDriver = true).value)
+        assertEquals(8, GpuRules.upscaleTop(f).value)
     }
 
     @Test fun maliG615() {
@@ -102,6 +124,11 @@ class GpuRulesTest {
         for (n in listOf("Adreno (TM) 750", "Adreno (TM) 660", "Adreno (TM) 22"))
             assertFalse(n, GpuRules.tested(GpuRules.family(adreno, n, null)))
         assertFalse(GpuRules.tested(GpuRules.family(arm, "Mali-G57 MC2", null)))
+        // reports 1704-1705: a G615 with 2 cores isn't the RG477M's 6; one without a count is taken as ours
+        assertFalse(GpuRules.tested(GpuRules.family(arm, "Mali-G615 MC2", null)))
+        assertTrue(GpuRules.tested(GpuRules.family(arm, "Mali-G615", null)))
+        assertTrue(GpuRules.tested(GpuRules.family(arm, "Mali-G52", null)))
+        assertTrue(GpuRules.tested(GpuRules.family(arm, "Mali-G52 MC1", null)))
         assertFalse(GpuRules.tested(GpuRules.family(0x10DE, "Tegra", null)))
         // audit 0.2.13 S3: the A32 (AYANEO Pocket S) is a 740 for the rules, but not one we test, so the trial runs there
         for (n in listOf("Adreno (TM) A32", "Turnip Adreno (TM) A32")) {
@@ -456,17 +483,43 @@ class GpuRulesTest {
         assertEquals(2_000L, w.buildingMs)
     }
     // Preparing graphics only where every CPU core is a little one (2026-12-07).
+    // GPU spin 60 on the MT6768 only (Pocket Block, 2026-12-10).
+    @Test fun gpuSpinOnlyOnMt6768() {
+        fun spin(f: GpuRules.Family, p: String?) = GpuRules.settings(f, platform = p).associate { it.key to it.value }["N64_RDP_GPU_SPIN"]
+        val mali = GpuRules.family(arm, "Mali-G52 MC2", null)
+        assertEquals("60", spin(mali, "mt6768"))
+        assertEquals("60", spin(mali, "MT6768"))
+        assertEquals(null, spin(mali, "ums512"))
+        assertEquals(null, spin(mali, "rk356x"))
+        assertEquals(null, spin(mali, null))
+        assertEquals(null, spin(GpuRules.family(adreno, "Adreno (TM) 650", null), "mt6768"))
+    }
+
     @Test fun prepareOnlyOnLittleCores() {
         val mali = GpuRules.family(arm, "Mali-G52 MC2", null)
         assertEquals("1", GpuRules.settings(mali, littleCoresOnly = true).associate { it.key to it.value }["N64_RDP_PREPARE"])
         assertEquals(null, GpuRules.settings(mali).associate { it.key to it.value }["N64_RDP_PREPARE"])
         // the present lead by chip (2026-12-09), the Snapdragon 865's Adreno too
-        fun lead(f: GpuRules.Family, p: String?) = GpuRules.settings(f, platform = p).associate { it.key to it.value }["N64_PACE_BASE_US"]
+        fun lead(f: GpuRules.Family, p: String?, hz: Float = 60f) = GpuRules.settings(f, platform = p, refreshHz = hz).associate { it.key to it.value }["N64_PACE_BASE_US"]
         assertEquals("18000", lead(mali, "ums512"))
         assertEquals("18000", lead(mali, "rk356x"))
         assertEquals(null, lead(mali, "mt6768"))
         assertEquals(null, lead(mali, null))
         assertEquals("17000", lead(GpuRules.family(adreno, "Adreno (TM) 650", null), "kona"))
         assertEquals(null, lead(GpuRules.family(adreno, "Adreno (TM) 740", null), "kalama"))
+        // 60 Hz screens only: a kona phone or tablet at 90-144 Hz gets none, fast pacing stays as by default
+        assertEquals("17000", lead(GpuRules.family(adreno, "Adreno (TM) 650", null), "kona", 60f))
+        assertEquals(null, lead(GpuRules.family(adreno, "Adreno (TM) 650", null), "kona", 120f))
+        assertEquals(null, lead(GpuRules.family(adreno, "Adreno (TM) 650", null), "kona", 90f))
+        assertEquals("18000", lead(mali, "ums512", 60f))
+        assertEquals("18000", lead(mali, "rk356x", 60f))
+        assertEquals(null, lead(mali, "ums512", 120f))
+        // a 60 Hz panel that reports a little more (60.5, 61) is still in the 60 Hz class; 90 and 120 aren't
+        assertEquals("18000", lead(mali, "ums512", 60.5f))
+        assertEquals("18000", lead(mali, "rk356x", 61f))
+        assertEquals("17000", lead(GpuRules.family(adreno, "Adreno (TM) 650", null), "kona", 60.5f))
+        assertEquals("17000", lead(GpuRules.family(adreno, "Adreno (TM) 650", null), "kona", 61f))
+        assertEquals(null, lead(mali, "rk356x", 90f))
+        assertEquals(null, lead(mali, "rk356x", 120f))
     }
 }

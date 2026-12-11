@@ -230,6 +230,10 @@ object GpuRules {
         // +15% uncapped; compat duo-armsx2 and o2p-armsx2 82/82; Mario Party 2's text boxes drawn as faux123 draws them),
         // malisx2 on the Mali-G615 (0.6.1 since 2026-11-30, : 1.07x the stock driver over 14 games
         // uncapped, where the 0.5.0 bundled before had fallen to 0.81x, mxg615a-477m; 0.5.0 measured 113% when picked). On the Mali-G52 malisx2 was ~14% slower.
+        // 4x on the Adreno 722 (Duo, 2026-12-09): both drivers draw it right (duo4x2: GoldenEye, SM64, OoT and Conker in
+        // gameplay as at 2x), and Qualcomm's is the faster there (Duo 4x short list 13/23 at full speed against 7/23 on
+        // our Turnip, duoall4x-auto); 1x and 2x keep ARMSX2.
+        f.vendor == Vendor.ADRENO && f.model == 722 && upscale >= 4 -> Pick(Driver.SYSTEM, "Adreno 722 at 4x: system driver (faster at 4x)")
         f.vendor == Vendor.ADRENO && f.model == 722 -> Pick(Driver.ARMSX2, "Adreno 722: ARMSX2 Turnip (fastest measured)")
         f.vendor == Vendor.ADRENO && f.model == 740 -> Pick(Driver.ARMSX2, "Adreno 740: ARMSX2 Turnip (fastest measured)")
         f.vendor == Vendor.MALI && f.model == 615 -> Pick(Driver.MALISX2, "Mali-G615: malisx2 (fastest measured)")
@@ -272,6 +276,8 @@ object GpuRules {
         // The stock driver on Adreno 8xx runs parallel-RDP (Odin 3 / Odin 3 Portal, Adreno 830: 82/82 compat at 4x and 8x), so
         // Auto never gives it GLideN64, at any resolution (2026-11-09).
         f.vendor == Vendor.ADRENO && f.model in 800..899 -> Pick("parallel", "stock Adreno 8xx: parallel-RDP")
+        // The stock driver autoDriver picks for 4x on the Adreno 722 runs parallel-RDP (Duo, 2026-12-09).
+        f.vendor == Vendor.ADRENO && f.model == 722 && upscale >= 4 -> Pick("parallel", "stock Adreno 722 at 4x: parallel-RDP")
         // Little-core Malis (RK3566: 4x Cortex-A55, 1-core Mali-G52) had GLideN64 from 2026-11-09 to 11-22, when
         // parallel-RDP held full speed in no game there. With the RSP JIT and single-threaded commands it measured level
         // (RG353P capped 1x, 10 games, geomean 0.996: better in OoT, Paper Mario and Conker and none of GLideN64's 0.7-1 s
@@ -317,9 +323,20 @@ object GpuRules {
      */
     fun tested(f: Family): Boolean = when (f.vendor) {
         Vendor.ADRENO -> f.model in setOf(740, 722, 830, 650, 613) && marketingName(f) !in UNTESTED_MARKETING
-        Vendor.MALI -> f.model in setOf(615, 52)
+        Vendor.MALI -> f.model in setOf(615, 52) && TESTED_MALI_CORES[f.model].let { it == null || (maliCores(f) ?: it) == it }
         Vendor.OTHER -> false
     }
+
+    /**
+     * Shader cores of the Mali we measured, where its name gives them: the RG477M's "Mali-G615 MC6". A G615 with fewer
+     * (moto g86 5G's "Mali-G615 MC2", reports 1704-1705: Glover 19-21 drawn fps on malisx2) isn't the GPU we tested,
+     * so its trial and speed check run. A name without a count is taken as ours. The G52 isn't listed: ours report
+     * "Mali-G52" and "Mali-G52 MC2".
+     */
+    private val TESTED_MALI_CORES = mapOf(615 to 6)
+
+    /** The core count in a Mali name ("MC6", "MP2"), or null when it has none. */
+    fun maliCores(f: Family): Int? = Regex("""\bM[CP](\d+)\b""").find(f.name)?.groupValues?.get(1)?.toInt()
 
     /**
      * Per-game drivers on a tested GPU (2026-11-15 night: a game broken on the GPU's chosen driver gets the driver
@@ -406,10 +423,16 @@ object GpuRules {
      * game's frames a refresh late with the usual lead. Each display asks frames ahead by its own presentation deadline
      * (dumpsys display presentationDeadlineNanos: Flip and RG353P 16.7 ms, Pocket Block 28.6 ms), but the lead that
      * works isn't one formula from it (deadline + 1.3 ms on the Flip, + 9 on the Pocket Block), so each is measured.
+     * Only on a 60 Hz class screen, under [PACE_LEAD_MAX_HZ] ([settings]' refreshHz): each lead was measured on a 60 Hz handheld, and a chip
+     * name covers phones and tablets with faster screens too (kona: every Snapdragon 865/870).
      */
     val PACE_LEAD_US = mapOf("ums512" to 18000, "rk356x" to 18000, "kona" to 17000)
+    /** Below this rate a screen counts as 60 Hz for [PACE_LEAD_US]: panels sold as 60 Hz report up to about 61 Hz
+     *  (the RG 55G1 61), and the next class up is 90 Hz. */
+    const val PACE_LEAD_MAX_HZ = 65f
 
-    fun settings(f: Family, littleCoresOnly: Boolean = false, platform: String? = null): List<Setting> = buildList {
+    /** [refreshHz]: the screen's fastest rate at its size, as reported (VideoKey.refreshRate from ScreenRefresh). */
+    fun settings(f: Family, littleCoresOnly: Boolean = false, platform: String? = null, refreshHz: Float = 60f): List<Setting> = buildList {
         val mali = f.vendor == Vendor.MALI
         val adreno = f.vendor == Vendor.ADRENO
         // Preparing graphics (approved prepgfx mockup 2026-12-07): the first frame waits for the
@@ -439,8 +462,16 @@ object GpuRules {
         // present times as in the monitor). Capped 1x, 85 s, default vs 17 ms, two rounds: Banjo 55, 60, 61, 60 -> 4, 3, 5, 7,
         // DK64 75 -> 3; poll->display 17.9-18.4 -> 18.3-19.4 ms. presentationDeadlineNanos is 16.7 ms there as on the Flip.
         // N64_PACE_BASE_US also keeps fast pacing off, as measured.
-        val lead = if (platform != null) PACE_LEAD_US[platform.lowercase()] else null
+        // 60 Hz class screens only (2026-12-09; under 65 Hz, so a 60.5 or 61 Hz report still counts): at 120 Hz the 17 ms lead added 3.3-6.2 ms poll->display and never helped
+        // (Odin 2 Portal, Odin 3 Portal; the RG477M the same), so a faster screen keeps fast pacing as by default.
+        val lead = if (platform != null && refreshHz < PACE_LEAD_MAX_HZ) PACE_LEAD_US[platform.lowercase()] else null
         if (lead != null) add(Setting("N64_PACE_BASE_US", lead.toString(), false, "$platform: ${lead / 1000} ms present lead"))
+        // GPU spin 60 on the MediaTek MT6768 (KONKR Pocket Block, Mali-G52 MC2), 2026-12-10: a small compute dispatch after
+        // each scanout keeps the GPU's governor from dropping the clock between frames (Snap ~512 -> 662 MHz). Capped 1x,
+        // unplugged, brightness 1, 3 rotated rounds: Snap 52.4 -> 58.9 fps, frames over 33 ms 695 -> 92, 1.77 -> 1.92 W
+        // (7.6 -> 7.0 h from 100%); Cruis'n 59.0 -> 60.2, 163 -> 24, 1.83 -> 1.88 W; the big cores' limit didn't fall;
+        // poll->display +1.5-2.3 ms. Measured on that chip only.
+        if (mali && platform?.lowercase() == "mt6768") add(Setting("N64_RDP_GPU_SPIN", "60", false, "mt6768: GPU spin 60"))
         // Single-threaded RDP command processing on Mali (README item 36): Flip +3.7% uncapped, compat 82/82
         // (flip-st). Adreno keeps the ring (Duo mixed: Banjo -6.4%, Paper Mario -5.7%).
         if (mali) add(Setting("PARALLEL_RDP_SINGLE_THREADED_COMMAND", "1", false, "Mali: single-threaded RDP commands"))
@@ -480,6 +511,13 @@ object GpuRules {
         // 610-640 gain (RG 55G1 Conker +37%); fast GPUs gain nothing and pay the CPU cost. The host picks the games
         // (kCpuCopyGames).
         if (adreno && f.model in 600..649) add(Setting("N64_CPU_COPY_GPU", "1", false, "Adreno 610-640: RDP CPU copy for its games"))
+        // Smart sync's copy alias (core N64_RDP_SMART_COPY_ALIAS=1, default since 2026-12-08): SI DMA, SP DMA
+        // and the recompiler's code check go through RDRAM's second mapping when their range misses every byte the RDP
+        // drew, instead of waiting for the GPU. Copy alias off -> on, 1x, our Turnip, 3 rounds: RG 55G1 (613) uncapped OoT
+        // 84.6 -> 92.0 fps, Cruis'n USA 71.1 -> 84.3, Pokemon Snap level; Duo Lite (610) capped OoT 35.3 -> 42.4, Cruis'n USA
+        // 32.5 -> 38.2, Snap level; short list 23/23 on both. No gain on Mali (Flip, RG353P, Pocket Block, RG 476H), so
+        // Adreno 610-640 only. It changes where the CPU reads and writes, not the GPU's work, so the system driver gets it too.
+        if (adreno && f.model in 600..649) add(Setting("N64_RDP_SMART_COPY_ALIAS", "1", false, "Adreno 610-640: smart sync copy alias"))
         // parallel-RDP synchronous on Adreno: async there gives black screens (Yoshi's Story, Resident Evil 2, Cruis'n
         // USA) or halts (New Tetris), and sync costs ~1-2 ms a frame. On Mali sync can cost a third of the frame
         // rate, so async plus kSyncRdpGames.
@@ -504,11 +542,11 @@ object GpuRules {
     }
 
     /**
-     * parallel-RDP's highest upscale before the storage buffer range: 4x on the Adreno 722 drops most geometry on both
-     * Turnip builds tried (and runs at 40-55 fps), 2x is right; elsewhere 8x.
+     * parallel-RDP's highest upscale before the storage buffer range. The Adreno 722 had a 2x cap until 2026-12-09 (4x
+     * dropped geometry on the Turnip builds of 2026-11); the 12-09 check (duo4x2) drew 4x right on our Turnip and the
+     * system driver alike, so it runs to 4x like every a6xx/a7xx (the 128 MB storage buffer range caps 8x to 4x).
      */
     fun upscaleTop(f: Family, customDriver: Boolean = false): Pick<Int> = when {
-        f.vendor == Vendor.ADRENO && f.model == 722 -> Pick(2, "Adreno 722: 2x")
         // Turnip on Adreno draws nothing past a 128 MB upscaled RDRAM buffer, whatever it reports (Adreno 830: 2047 MB,
         // black at 8x, odin3-t8-*), so 4x there; Auto takes the system driver for 4x and 8x on a8xx.
         f.vendor == Vendor.ADRENO && customDriver -> Pick(4, "Turnip on Adreno: 4x")

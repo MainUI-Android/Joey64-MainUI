@@ -224,7 +224,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         // The switches that differ by GPU (early acquire, single-threaded commands, lazy RDP worker, compile thread,
         // smoother timing, parallel-RDP synchronous): one table, GpuRules.settings, with the reasons. --es env/opts win.
         applyGpuSettings(GpuRules.settings(gpuFamily, GpuRules.littleCoresOnly(try { File("/proc/cpuinfo").readText() } catch (e: Exception) { null }),
-            GammaOsNano.prop("ro.board.platform")))
+            GammaOsNano.prop("ro.board.platform"), com.joeysretro.joey64.video.VideoKey.refreshRate))
         // Settings › Emulation's Overclock popup says what Auto gives here: smoother timing on this device or not.
         getSharedPreferences("device", MODE_PRIVATE).edit().putBoolean("smoother", android.system.Os.getenv("N64_SMOOTHER") == "1").apply()
         // Settings › Video: resolution and the N64 video filters (core options), the picture's shape, integer
@@ -1271,7 +1271,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
      * Only black pictures for [TRIAL_BLACK_MS] of play and as many seconds of the game itself (frames run at its rate),
      * or for [TRIAL_BLACK_MAX_MS] whatever the speed: a device running the game at a third of full speed (reports 250-261,
      * Adreno 610/619 on the system driver) had played only about 7 s of it, often still a dark boot or logo, when the
-     * trial called it black (queue 2026-12-01, "count it in emulated frames, not seconds").
+     * trial called it black (2026-12-01: so the time counts emulated frames, not seconds).
      */
     private fun blackLongEnough(): Boolean {
         if (trialRunMs < TRIAL_BLACK_MS) return false
@@ -1326,6 +1326,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
             if (state != 0 && prepSeenAt == 0L) prepSeenAt = now
             val over = NativeBridge.framesDrawn() > 0 || (state == 0 && prepSeenAt != 0L)
             if (over || now - prepStartedAt > PREP_WATCH_MAX_MS) {
+                // Timed out with the core still waiting: skip what is left (it builds while the game runs), so taking
+                // the window down doesn't leave a black screen with no Skip.
+                if (!over && state != 0) {
+                    prepSkipped = true
+                    NativeBridge.corePrepareSkip()
+                    JLog.i(TAG, "Preparing graphics: still waiting after ${PREP_WATCH_MAX_MS / 1000} s, skipped")
+                }
                 if (o?.screen is com.joeysretro.joey64.launcher.ingame.PauseScreen.Preparing) o.screen = null
                 if (prepShownAt != 0L) JLog.i(TAG, "Preparing graphics: window closed after ${now - prepShownAt} ms, $done of $total${if (prepSkipped) ", skipped" else ""}")
                 return
@@ -2110,9 +2117,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         held?.let { h -> runOnUiThread { h.place() } }
     }
 
-    // parallel-RDP at 4x on the Adreno 722 (Retroid Pocket Duo) drops most geometry (characters
-    // vanish, the screen flickers between layers) on both Turnip builds tried, and runs at 40-55 fps
-    // anyway; 2x renders correctly at 60. The Adreno 740 is fine at 4x.
+    // The Adreno 722 (Retroid Pocket Duo) was capped at 2x until 2026-12-09 (4x dropped geometry on the Turnip builds
+    // of 2026-11); the 12-09 check drew 4x right on our Turnip and the system driver, so the cap is gone and Auto runs
+    // the Duo's 4x on Qualcomm's driver (GpuRules.autoDriver).
     //
     // parallel-RDP binds the upscaled RDRAM (8 MB x factor^2) as one storage buffer, so the factor can't go past
     // what maxStorageBufferRange holds: Adreno reports 128 MB on Qualcomm's driver and Turnip (Thor, 2026-11-07),
@@ -3369,7 +3376,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
     }
 
     // ---- hotkeys (approved Hotkeys design, 2026-11-05; Controls > Hotkeys, Phase 4) -----------------
-    // Hold the hotkey button (Select by default, the N64 has none; Joey, 2026-11-06: not Back) + R1 save
+    // Hold the hotkey button (Select by default, the N64 has none; not Back, 2026-11-06) + R1 save
     // state, L1 load state (both the current slot), Right / Left change the slot, R2 fast-forward, Y screenshot,
     // Start quit to library; Reset not set. On its own: Back the pause menu. All of them are the user's
     // (`files/controls/hotkeys.json`). The game never sees the hotkey button or a hotkey.
@@ -5268,7 +5275,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback2 {
         private const val TRIAL_POLL_MS = 500L
         private const val PREP_POLL_MS = 200L
         private const val PREP_SHOW_AFTER_MS = 500L
-        /** The watch gives up after this long without a picture (a stuck start is the trial's and the hang monitor's). */
+        /** The watch gives up after this long without a picture, skipping the core's wait if it still runs (a stuck
+         *  start is the trial's and the hang monitor's). */
         private const val PREP_WATCH_MAX_MS = 300_000L
         private const val PREP_RATE_MS = 8_000L
         /** [swapWatch]: failed swapchain creates in a row (one every 250 ms, so 5 s) that make a picked driver a failed load. */

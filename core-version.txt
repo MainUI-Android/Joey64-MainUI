@@ -1,7 +1,7 @@
 # The core bundled in app/src/main/jniLibs (written by devtools/bundle-core.sh; the .so itself is not committed)
 repo: JoeysRetroHandhelds/joey64-core
-branch: relcore-1208
-commit: 8335df12fb0072a479bbbc34190ee9d21a87f312 2026-12-08 09:27:28 -0600 Hey You, Pikachu! (USA, Japan): AiDmaModifier 88 -> 84
+branch: main
+commit: c4ced352b1b5b70f2bebea311c4a261a1c3e64bb 2026-12-10 12:56:57 -0600 parallel-RDP VI: weave blend reads the pre-downscale image
 uncommitted: none
-built: 2026-12-08 09:27
-md5: 2f68bd404d9234e755f2d297c8ccb2f0
+built: 2026-12-10 12:57
+md5: b488f3853c36fe79076843c5dea31e85
